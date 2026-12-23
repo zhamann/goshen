@@ -4,7 +4,7 @@ use crate::config::Name;
 use crate::database::Engine;
 use crate::remote::Remote;
 
-const INSPECT: &str = concat!(
+pub const INSPECT: &str = concat!(
     include_str!("server/common.sh"),
     include_str!("server/inspect.sh")
 );
@@ -36,7 +36,7 @@ impl State {
 }
 
 pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
-    let report = remote.read(INSPECT, &[app.as_str()])?;
+    let report = remote.inspect(app)?;
     let mut state = State::default();
     for (key, value) in report.lines().filter_map(|line| line.split_once('=')) {
         match key {

@@ -44,8 +44,11 @@ wants() { grep -q "^$1 " <<< "$databases"; }
 
 exec 9> "$root/deploy.lock"
 flock --nonblock 9 || {
-  echo 'Another deploy is running on this server. Try again when it finishes.' >&2
-  exit 1
+  step 'Waiting for another deploy to finish'
+  flock --timeout 900 9 || {
+    echo 'Another deploy is still running on this server. Try again when it finishes.' >&2
+    exit 1
+  }
 }
 trap clean_up EXIT
 remove_unrouted
@@ -67,14 +70,25 @@ done
 
 step 'Sending the app'
 work=$(mktemp -d "$root/release.XXXXXX")
-tar --extract --touch --no-same-owner --directory "$work"
-[[ -f $work/complete ]] || fail "The app didn't arrive in full."
-if [[ ! -f $work/variables && -n $previous && $(label "$previous" variables) == true ]]; then
-  fail "$name was last deployed with a .env.production file, which isn't here now. Add it, or an empty one to drop its variables."
+sent=$work/sent
+mkdir "$sent"
+tar --extract --touch --no-same-owner --directory "$sent"
+[[ -f $sent/complete ]] || fail "The app didn't arrive in full."
+for link in source source/Dockerfile source/Dockerfile.dockerignore source/.dockerignore; do
+  [[ ! -L $sent/$link || $(realpath --canonicalize-missing "$sent/$link") == "$(realpath "$sent")"/source/* ]] ||
+    fail "${link#source/} links to something outside the app."
+done
+kept_variables=$root/apps/$name/variables
+variables=$sent/variables
+if [[ ! -e $variables && ! -L $variables ]]; then
+  variables=$kept_variables
+  if [[ -s $variables ]]; then step 'Keeping the variables from the last deploy'; fi
+elif [[ -n ${GOSHEN_KEY_DEPLOY:-} ]]; then
+  fail "A deploy key can't change $name's variables. Run goshen deploy from your computer to do that."
 fi
 
 step 'Building'
-docker build --progress plain --tag "$image" "$work/source" || fail "The build failed."
+docker build --progress plain --tag "$image" "$sent/source" || fail "The build failed."
 
 if [[ -z $port ]]; then
   mapfile -t exposed < <(docker image inspect --format '{{json .Config}}' "$image" |
@@ -108,11 +122,11 @@ done 3<<< "$databases"
 run_app() (
   docker=$(command -v docker)
   arguments=()
-  if [[ -f $work/variables ]]; then
+  if [[ -f $variables ]]; then
     while IFS= read -r -d '' variable; do
       export "${variable?}"
       arguments+=(--env "${variable%%=*}")
-    done < "$work/variables"
+    done < "$variables"
   fi
   while read -r engine _ series; do
     [[ -z $engine ]] || connect_database "$engine" "$series"
@@ -129,7 +143,7 @@ step 'Starting'
 engines=$(cut -d' ' -f1 <<< "$databases" | paste -sd' ')
 run_app --detach --init --name "$container" --restart unless-stopped \
   --label "goshen.app=$name" --label goshen.role=web --label "goshen.domain=$domain" \
-  --label "goshen.databases=$engines" --label "goshen.variables=$([[ -f $work/variables ]] && echo true)" \
+  --label "goshen.databases=$engines" \
   --log-opt max-size=10m --log-opt max-file=3 "$image" > /dev/null || fail "$name couldn't start."
 
 deadline=$((SECONDS + 60))
@@ -170,6 +184,10 @@ if ! docker exec goshen-proxy caddy reload --config /etc/caddy/Caddyfile > "$wor
   cat "$work/reload" >&2
   if [[ -f $work/previous ]]; then mv "$work/previous" "$site"; else rm "$site"; fi
   fail "The proxy wouldn't take the new version."
+fi
+if [[ $variables != "$kept_variables" ]]; then
+  install -d -m 700 "$root/apps/$name"
+  install -m 600 "$variables" "$kept_variables"
 fi
 remove_unrouted
 for database in $(containers database); do

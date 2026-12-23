@@ -43,6 +43,14 @@ The first deploy tells you which DNS record to add. HTTPS starts working once th
 
 To put another app on the same server, do the same in its repo.
 
+### Deploy from GitHub
+
+```bash
+goshen connect github
+```
+
+This gives the repo a key that can only deploy this app, and writes a GitHub Actions workflow. Once you push the workflow, every push to your main branch deploys the app. [Deploying from GitHub](docs/github.md) has the details.
+
 ### With a coding agent
 
 Every question `init` asks has a flag, so an agent can run it too. `--yes` lets it set up the server without asking you.
@@ -66,7 +74,7 @@ Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment 
 
 ## Environment variables
 
-Put your app's production variables in `.env.production` and add that file to `.gitignore`. Goshen gives them to the app when it runs, and never to the build.
+Put your app's production variables in `.env.production` and add that file to `.gitignore`. Goshen gives them to the app when it runs, and never to the build. The server remembers them, so a deploy without the file keeps the last ones.
 
 ## Databases
 

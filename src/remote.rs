@@ -3,37 +3,62 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
-use crate::config::Server;
+use crate::config::{Name, Server};
+use crate::deploy::RELEASE;
+use crate::deploy_key::{self, DeployKey, OpenKey};
+use crate::server::INSPECT;
 
 const AS_ROOT: &str = r#"if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n "$@"; fi"#;
 
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Address {
+    pub user: String,
+    pub host: String,
+    pub port: String,
+}
+
 pub struct Remote {
     destination: String,
+    key: Option<OpenKey>,
 }
 
 impl Remote {
     pub fn new(server: &Server) -> Self {
         Self {
             destination: server.ssh_destination(),
+            key: None,
+        }
+    }
+
+    pub fn with_key(key: &DeployKey) -> Result<Self> {
+        Ok(Self {
+            destination: key.address().host.clone(),
+            key: Some(key.open()?),
+        })
+    }
+
+    pub fn inspect(&self, app: &Name) -> Result<String> {
+        match &self.key {
+            None => self.read(INSPECT, &[app.as_str()]),
+            Some(key) => answer(key.ssh("inspect", &[])).with_context(|| {
+                format!(
+                    "Can't deploy to {} with {}. Check that this machine can reach it over SSH. If it can, run goshen connect github again.",
+                    self.destination,
+                    deploy_key::VARIABLE
+                )
+            }),
         }
     }
 
     pub fn read(&self, script: &str, arguments: &[&str]) -> Result<String> {
-        let output = self
-            .ssh(script, arguments)
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .context("Can't run ssh")?;
-        if !output.status.success() {
-            bail!(
+        answer(self.ssh(script, arguments)).with_context(|| {
+            format!(
                 "Can't reach {} over SSH as root. Check the server address in goshen.toml, and that ssh {} works.",
-                self.destination,
-                self.destination
-            );
-        }
-        String::from_utf8(output.stdout).context("The server's answer isn't text")
+                self.destination, self.destination
+            )
+        })
     }
 
     pub fn run(&self, script: &str) -> Result<()> {
@@ -48,17 +73,17 @@ impl Remote {
         Ok(())
     }
 
-    pub fn send(
+    pub fn release(
         &self,
-        script: &str,
-        arguments: &[&str],
+        app: &Name,
+        settings: &[&str],
         write: impl FnOnce(&mut dyn Write) -> Result<()>,
     ) -> Result<()> {
-        let mut child = self
-            .ssh(script, arguments)
-            .stdin(Stdio::piped())
-            .spawn()
-            .context("Can't run ssh")?;
+        let mut ssh = match &self.key {
+            None => self.ssh(RELEASE, &[&[app.as_str()], settings].concat()),
+            Some(key) => key.ssh("release", settings),
+        };
+        let mut child = ssh.stdin(Stdio::piped()).spawn().context("Can't run ssh")?;
         let mut input = child.stdin.take().context("Can't write to ssh")?;
         let written = write(&mut input);
         drop(input);
@@ -72,17 +97,49 @@ impl Remote {
         written
     }
 
-    pub fn addresses(&self) -> Vec<IpAddr> {
-        let Ok(settings) = Command::new("ssh")
-            .args(["-G", "--", &self.destination])
-            .output()
-        else {
-            return Vec::new();
+    pub fn address(&self) -> Result<Address> {
+        let settings = self.ssh_settings()?;
+        let setting = |name: &str| {
+            settings
+                .lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+                .filter(|value| *value != "none")
         };
-        String::from_utf8_lossy(&settings.stdout)
+        if setting("proxyjump").or(setting("proxycommand")).is_some() {
+            bail!(
+                "Your SSH config reaches {} through another machine, which GitHub can't do.",
+                self.destination
+            );
+        }
+        let required = |name| {
+            setting(name)
+                .map(str::to_owned)
+                .with_context(|| format!("ssh didn't say which {name} it uses"))
+        };
+        Ok(Address {
+            user: required("user")?,
+            host: required("hostname")?,
+            port: required("port")?,
+        })
+    }
+
+    pub fn addresses(&self) -> Vec<IpAddr> {
+        if self.key.is_some() {
+            return addresses_of(&self.destination);
+        }
+        self.ssh_settings()
+            .unwrap_or_default()
             .lines()
             .find_map(|line| line.strip_prefix("hostname "))
             .map_or(Vec::new(), addresses_of)
+    }
+
+    fn ssh_settings(&self) -> Result<String> {
+        let output = Command::new("ssh")
+            .args(["-G", "--", &self.destination])
+            .output()
+            .context("Can't run ssh")?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     fn ssh(&self, script: &str, arguments: &[&str]) -> Command {
@@ -99,6 +156,18 @@ impl Remote {
             .arg(command.join(" "));
         ssh
     }
+}
+
+fn answer(mut ssh: Command) -> Result<String> {
+    let output = ssh
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("Can't run ssh")?;
+    if !output.status.success() {
+        bail!("ssh stopped with {}", output.status);
+    }
+    String::from_utf8(output.stdout).context("The server's answer isn't text")
 }
 
 pub fn addresses_of(host: &str) -> Vec<IpAddr> {

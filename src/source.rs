@@ -36,6 +36,10 @@ impl Source {
         })
     }
 
+    pub fn has_variables(&self) -> bool {
+        self.variables.is_some()
+    }
+
     pub fn defines(&self, key: &str) -> bool {
         self.variables
             .iter()

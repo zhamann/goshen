@@ -6,13 +6,14 @@ use clap::Args;
 
 use crate::config::{Config, Domain};
 use crate::database::Database;
+use crate::deploy_key::{self, DeployKey};
 use crate::prompt::confirm;
 use crate::remote::{Remote, addresses_of};
 use crate::removal;
 use crate::server::{self, State, Volume};
 use crate::source::{SECRETS, Source};
 
-const RELEASE: &str = concat!(
+pub const RELEASE: &str = concat!(
     include_str!("server/common.sh"),
     include_str!("server/databases.sh"),
     include_str!("server/release.sh")
@@ -30,7 +31,14 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let source = Source::read(folder)?;
     let databases = config.databases();
     check_variables(&source, &databases)?;
-    let remote = Remote::new(&config.server);
+    let remote = match DeployKey::from_environment(&config)? {
+        Some(_) if source.has_variables() => bail!(
+            "{SECRETS} can't be sent with {}. Run goshen deploy from your computer to change the app's variables.",
+            deploy_key::VARIABLE
+        ),
+        Some(key) => Remote::with_key(&key)?,
+        None => Remote::new(&config.server),
+    };
 
     let state = server::inspect(&remote, &config.name)?;
     if !state.has_proxy {
@@ -79,10 +87,9 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         })
         .collect();
     let redirects: Vec<_> = config.web.redirects.iter().map(Domain::as_str).collect();
-    remote.send(
-        RELEASE,
+    remote.release(
+        &config.name,
         &[
-            config.name.as_str(),
             config.web.domain.as_str(),
             &port,
             config.web.migrate.as_deref().unwrap_or_default(),
