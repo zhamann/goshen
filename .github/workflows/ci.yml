@@ -45,6 +45,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Stop the runner's own MySQL profile from confining the test server's MySQL
+        run: sudo apparmor_parser --remove /etc/apparmor.d/usr.sbin.mysqld
       - run: bin/test-server ${{ matrix.ubuntu }}
 
   check:
