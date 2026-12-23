@@ -1,6 +1,6 @@
 [package]
 name = "goshen"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Deploy web apps to your own server with one command. Goshen sets up Docker, HTTPS and the database."
