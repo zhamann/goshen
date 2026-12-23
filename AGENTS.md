@@ -26,7 +26,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 
 - `bin/verify` runs every quick check, stopping at the first failure. Run it after a change and read its whole output. It says how to install a tool it's missing. The pre-push hook and CI run it too.
 - `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/connect.rs`, `src/deploy_key.rs`, `src/removal.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
-- `bin/package` builds the npm package for every platform into `dist/`, using `npm/`. It needs a Mac with Apple silicon. CI installs the result on each platform.
+- `bin/package` builds the npm package for every platform into `dist/`, using `npm/`. It needs Python and npm. CI installs the result on each platform. GitHub sometimes has no Mac with Apple silicon free, so that one doesn't block a merge.
 - `rust-toolchain.toml` pins the compiler for development and CI. `rust-version` in `Cargo.toml` is the oldest Rust that `cargo install goshen` works on. Raise it only when a dependency needs a newer one.
 - `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.
 
