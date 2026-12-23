@@ -3,6 +3,8 @@ use std::str::Chars;
 
 use anyhow::{Result, bail};
 
+use crate::config::is_variable;
+
 pub fn parse(text: &str) -> Result<Vec<(String, String)>> {
     let mut variables = Vec::new();
     let mut rest = text.chars().peekable();
@@ -23,7 +25,7 @@ fn variable(rest: &mut Peekable<Chars>) -> Result<(String, String)> {
     }
     let key = key.trim();
     let key = key.strip_prefix("export ").unwrap_or(key).trim().to_owned();
-    if rest.next() != Some('=') || !is_key(&key) {
+    if rest.next() != Some('=') || !is_variable(&key) {
         bail!("Each line needs to look like KEY=value, but one starts with \"{key}\"");
     }
     while rest.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
@@ -74,13 +76,6 @@ fn unquoted(rest: &mut Peekable<Chars>) -> String {
 
 fn skip_line(rest: &mut Peekable<Chars>) {
     while rest.next_if(|next| *next != '\n').is_some() {}
-}
-
-fn is_key(key: &str) -> bool {
-    key.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
-        && key
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 #[cfg(test)]

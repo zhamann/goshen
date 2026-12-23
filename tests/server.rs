@@ -434,7 +434,7 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
 
     let release = |domain: &str, port: &str, databases: &str, removals: &str| {
         format!(
-            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f"
+            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f\x1f"
         )
     };
     let shop_domain = "shop.goshen.internal";
@@ -448,6 +448,7 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         release(shop_domain, "", "postgres 19 ../../blog", ""),
         release(shop_domain, "", "evil/image 1 1", ""),
         release(shop_domain, "", "", "postgres 19 delete"),
+        release(shop_domain, "", "", "").replace("Dockerfile\x1f", "Dockerfile\x1f--privileged"),
     ] {
         let answer = server.send_with_deploy_key(&request, &[]);
         assert_refused(&answer, "This key can only deploy shop");
@@ -490,11 +491,17 @@ fn an_app_can_share_its_repo_and_build_from_all_of_it() {
     let server = Server::start();
     let shop = App::in_folder("apps/shop", "shop", "shop.goshen.internal");
     let settings = fs::read_to_string(shop.folder.join("goshen.toml")).unwrap();
-    shop.write("goshen.toml", &format!("{settings}context = \"../..\"\n"));
+    shop.write(
+        "goshen.toml",
+        &format!("{settings}context = \"../..\"\n\n[web.build]\nGREETING = \"hi there, $you\"\n"),
+    );
     shop.write(".env.production", "SECRET=kept\n");
     shop.write(
         "Dockerfile",
-        &SITE.replace("COPY version", "COPY shared/version"),
+        &SITE.replace(
+            "COPY version /version",
+            "ARG GREETING\nCOPY shared/version /shared\nRUN printf '%s %s' \"$GREETING\" \"$(cat /shared)\" > /version",
+        ),
     );
     fs::remove_file(shop.folder.join("version")).unwrap();
     let shared = shop.repo.path().join("shared");
@@ -503,7 +510,10 @@ fn an_app_can_share_its_repo_and_build_from_all_of_it() {
 
     assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
     assert_succeeded(&server.deploy(&shop, ""));
-    assert_eq!(server.visit("shop.goshen.internal"), "one|kept");
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        "hi there, $you one|kept"
+    );
 
     assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
     let workflow = shop.repo.path().join(".github/workflows/deploy-shop.yml");
@@ -516,7 +526,10 @@ fn an_app_can_share_its_repo_and_build_from_all_of_it() {
     fs::write(shared.join("version"), "two").unwrap();
     fs::remove_file(shop.folder.join(".env.production")).unwrap();
     assert_succeeded(&server.deploy_from_github(&shop));
-    assert_eq!(server.visit("shop.goshen.internal"), "two|kept");
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        "hi there, $you two|kept"
+    );
 }
 
 fn trapped_archive(trap: &str) -> Vec<u8> {
