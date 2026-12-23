@@ -82,12 +82,22 @@ goshen init --name my-app --domain myapp.com --server 203.0.113.10 --database po
 | `web.context` | The folder to build from, when the app needs files from outside its own, such as `"../.."`. |
 | `web.port` | The port your app listens on. The default is the one your Dockerfile exposes, or 3000. |
 | `web.migrate` | A command to run before each new version goes live, such as a database migration. If it fails, the old version stays up. |
+| `web.build` | Values the Dockerfile takes as `ARG`s. |
 
 Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment variable.
 
 ## Environment variables
 
 Put your app's production variables in `.env.production` and add that file to `.gitignore`. Goshen gives them to the app when it runs, and never to the build. The server remembers them, so a deploy without the file keeps the last ones.
+
+Some frameworks need public values while they build, such as the ones Next.js puts in the browser. Put those in `goshen.toml`, and declare each one in the Dockerfile with `ARG`:
+
+```toml
+[web.build]
+NEXT_PUBLIC_SITE_URL = "https://myapp.com"
+```
+
+They're saved in Git and in the app's image, so never put a secret there.
 
 ## Databases
 

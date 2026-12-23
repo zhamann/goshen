@@ -87,6 +87,12 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         })
         .collect();
     let redirects: Vec<_> = config.web.redirects.iter().map(Domain::as_str).collect();
+    let build: Vec<_> = config
+        .web
+        .build
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
     remote.release(
         &config.name,
         &[
@@ -97,6 +103,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             &removed.join("\n"),
             &redirects.join(" "),
             source.dockerfile()?,
+            &build.join("\n"),
         ],
         |output| source.send(output),
     )?;

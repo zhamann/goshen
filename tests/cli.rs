@@ -151,6 +151,18 @@ fn deploy_needs_a_dockerfile() {
 }
 
 #[test]
+fn deploy_refuses_build_values_docker_would_misread() {
+    for (value, reason) in [
+        ("\"--file\" = \"x\"", "variable's name"),
+        ("KEY = \"a\\nb\"", "one line"),
+    ] {
+        let settings = format!("{SETTINGS}\n[web.build]\n{value}\n");
+        let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
+        assert_refused(&goshen(folder.path(), &["deploy"], ""), reason);
+    }
+}
+
+#[test]
 fn deploy_only_builds_from_a_folder_around_the_app() {
     for (context, reason) in [
         ("shared", "a folder this one is inside"),

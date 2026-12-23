@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -50,6 +51,8 @@ pub struct Web {
     pub port: Option<NonZeroU16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub build: BTreeMap<Variable, String>,
 }
 
 impl Web {
@@ -88,6 +91,7 @@ impl Config {
                 context: None,
                 port: None,
                 migrate: None,
+                build: BTreeMap::new(),
             },
             postgres: versioned(Engine::Postgres),
             mysql: versioned(Engine::Mysql),
@@ -106,6 +110,14 @@ impl Config {
             .find_map(|(index, domain)| domains[..index].contains(domain).then_some(domain))
         {
             bail!("{repeated} is listed twice under [web].");
+        }
+        if let Some((name, _)) = self
+            .web
+            .build
+            .iter()
+            .find(|(_, value)| value.contains('\n'))
+        {
+            bail!("{name} under [web.build] has to fit on one line.");
         }
         let sql: Vec<_> = self
             .databases()
@@ -152,7 +164,7 @@ impl Config {
 
 macro_rules! checked_text {
     ($type:ident, $is_valid:ident, $rule:literal) => {
-        #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
         #[serde(try_from = "String")]
         pub struct $type(String);
 
@@ -212,6 +224,12 @@ checked_text!(
     "a version is numbers separated by dots, such as 19 or 9.7"
 );
 
+checked_text!(
+    Variable,
+    is_variable,
+    "a variable's name is letters, numbers and underscores, and doesn't start with a number"
+);
+
 impl Server {
     pub fn ssh_destination(&self) -> String {
         if self.0.contains('@') {
@@ -246,6 +264,13 @@ fn is_version(text: &str) -> bool {
         && text.split('.').all(|part| {
             !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
         })
+}
+
+pub fn is_variable(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 fn is_label_character(character: char) -> bool {

@@ -5,6 +5,7 @@ databases=$5
 removals=$6
 redirects=$7
 dockerfile=$8
+build=$9
 
 network=goshen-$name
 release=$(date -u +%Y%m%d%H%M%S)
@@ -90,7 +91,11 @@ elif [[ -n ${GOSHEN_KEY_DEPLOY:-} ]]; then
 fi
 
 step 'Building'
-docker build --progress plain --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
+build_arguments=()
+while IFS= read -r setting; do
+  [[ -z $setting ]] || build_arguments+=(--build-arg "$setting")
+done <<< "$build"
+docker build --progress plain "${build_arguments[@]}" --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
 
 if [[ -z $port ]]; then
   mapfile -t exposed < <(docker image inspect --format '{{json .Config}}' "$image" |
