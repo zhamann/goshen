@@ -122,23 +122,30 @@ impl Server {
     }
 
     fn visit(&self, domain: &str) -> String {
+        self.request(domain, "/", &["--fail"])
+    }
+
+    fn redirect_from(&self, domain: &str, path: &str) -> String {
+        self.request(
+            domain,
+            path,
+            &["--write-out", "%{http_code} %{redirect_url}"],
+        )
+    }
+
+    fn request(&self, domain: &str, path: &str, options: &[&str]) -> String {
         let port = self.port(443);
+        let resolve = format!("{domain}:{port}:127.0.0.1");
+        let url = format!("https://{domain}:{port}{path}");
         output(
             "curl",
             &[
-                "--silent",
-                "--show-error",
-                "--fail",
-                "--insecure",
-                "--retry",
-                "20",
-                "--retry-delay",
-                "1",
-                "--retry-all-errors",
-                "--resolve",
-                &format!("{domain}:{port}:127.0.0.1"),
-                &format!("https://{domain}:{port}/"),
-            ],
+                options,
+                &["--silent", "--show-error", "--insecure"],
+                &["--retry", "20", "--retry-delay", "1", "--retry-all-errors"],
+                &["--resolve", &resolve, &url],
+            ]
+            .concat(),
         )
     }
 }
@@ -170,6 +177,14 @@ impl App {
         app.write("Dockerfile", SITE);
         app.write("version", "one");
         app
+    }
+
+    fn redirect_from(&self, domains: &str) {
+        let settings = fs::read_to_string(self.folder.path().join("goshen.toml")).unwrap();
+        self.write(
+            "goshen.toml",
+            &format!("{settings}redirects = [{domains}]\n"),
+        );
     }
 
     fn counter(databases: &str) -> Self {
@@ -256,6 +271,8 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
         "SECRET='pa$$ \"quoted\" `x`\nsecond line'\n",
     );
 
+    shop.redirect_from("\"www.shop.goshen.internal\"");
+
     assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
     assert_succeeded(&server.init(&shop, ""));
     assert_succeeded(&server.deploy(&shop, ""));
@@ -264,7 +281,14 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
         format!("one|{SECRET}")
     );
 
+    assert_eq!(
+        server.redirect_from("www.shop.goshen.internal", "/a?b=c"),
+        "301 https://shop.goshen.internal/a?b=c"
+    );
+
     let blog = App::new("blog", "shop.goshen.internal");
+    assert_refused(&server.deploy(&blog, ""), "already belongs to shop");
+    let blog = App::new("blog", "www.shop.goshen.internal");
     assert_refused(&server.deploy(&blog, ""), "already belongs to shop");
     let blog = App::new("blog", "blog.goshen.internal");
     assert_succeeded(&server.deploy(&blog, ""));

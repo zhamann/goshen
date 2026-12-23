@@ -42,10 +42,18 @@ pub struct Sqlite {}
 #[serde(deny_unknown_fields)]
 pub struct Web {
     pub domain: Domain,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirects: Vec<Domain>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<NonZeroU16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+}
+
+impl Web {
+    pub fn domains(&self) -> impl Iterator<Item = &Domain> {
+        std::iter::once(&self.domain).chain(&self.redirects)
+    }
 }
 
 impl Config {
@@ -74,6 +82,7 @@ impl Config {
             server,
             web: Web {
                 domain,
+                redirects: Vec::new(),
                 port: None,
                 migrate: None,
             },
@@ -87,6 +96,14 @@ impl Config {
     }
 
     fn check(&self) -> Result<()> {
+        let domains: Vec<_> = self.web.domains().collect();
+        if let Some(repeated) = domains
+            .iter()
+            .enumerate()
+            .find_map(|(index, domain)| domains[..index].contains(domain).then_some(domain))
+        {
+            bail!("{repeated} is listed twice under [web].");
+        }
         let sql: Vec<_> = self
             .databases()
             .into_iter()
