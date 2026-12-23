@@ -349,7 +349,7 @@ fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
     assert_succeeded(&server.deploy(&app, ""));
     assert_eq!(counts(), "2|2");
 
-    let backups = readme_commands("doesn't back up your data");
+    let backups = guide_commands("## Back up");
     let backup = backups[0].lines().find(|line| line.contains("postgres"));
     assert!(server.shell(backup.unwrap()).contains("COPY public.starts"));
 
@@ -384,7 +384,7 @@ fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
 
 #[test]
 #[ignore = "needs Docker; run it with bin/test-server"]
-fn the_readme_moves_postgres_data_to_a_new_major_version() {
+fn the_guide_moves_postgres_data_to_a_new_major_version() {
     let server = Server::start();
     let app = App::counter(POSTGRES_18);
     let counts = || server.visit("counter.goshen.internal");
@@ -397,7 +397,7 @@ fn the_readme_moves_postgres_data_to_a_new_major_version() {
     assert_refused(&server.deploy(&app, ""), "can't move its data to 19");
     assert_eq!(counts(), "2");
 
-    let guide = readme_commands("### Postgres");
+    let guide = guide_commands("### Postgres");
     server.shell(&guide[0]);
     assert_succeeded(&server.deploy(&app, ""));
     server.shell(&guide[1]);
@@ -417,7 +417,7 @@ fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
     assert_succeeded(&server.deploy(&app, ""));
     assert_eq!(counts(), "2");
 
-    let backups = readme_commands("doesn't back up your data");
+    let backups = guide_commands("## Back up");
     let backup = backups[0].lines().find(|line| line.contains("mysql"));
     assert!(
         server
@@ -444,9 +444,9 @@ fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
     assert_eq!(counts(), "3");
 }
 
-fn readme_commands(heading: &str) -> Vec<String> {
-    let readme = include_str!("../README.md").replace("my-app", "counter");
-    let (_, section) = readme.split_once(heading).unwrap();
+fn guide_commands(heading: &str) -> Vec<String> {
+    let guide = include_str!("../docs/databases.md").replace("my-app", "counter");
+    let (_, section) = guide.split_once(heading).unwrap();
     section
         .split("```bash\n")
         .skip(1)

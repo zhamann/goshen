@@ -1,6 +1,8 @@
 # Goshen
 
-Put the app in a Git repo live on a server you own. One small file in the repo says what the app needs, and one command ships it.
+Goshen is an open-source command-line tool that deploys web apps to your own server. Point it at a fresh Ubuntu server, and it installs Docker, starts your database, sets up HTTPS and puts the app online.
+
+Everything it needs to know is in one file, `goshen.toml`:
 
 ```toml
 name = "my-app"
@@ -14,115 +16,75 @@ migrate = "npm run migrate"
 version = "19"
 ```
 
-It runs any web app with a Dockerfile, and Postgres, MySQL, SQLite or Redis beside it.
+After that, `goshen deploy` ships each new version. Visitors keep using the old one until the new one responds, and if the new one fails, they never see it.
 
-## What you need
+## Get started
 
-- **A fresh server** running Ubuntu 24.04 or 26.04, which you can reach over SSH as root or as a user with passwordless `sudo`. Goshen needs ports 80 and 443 to itself, so a server that already runs a web server won't work.
-- **A domain** you can add a DNS record to.
-- **A Git repo with a Dockerfile.** You don't need Docker on your computer, because the server builds the app.
+You need:
 
-## Start
+- A fresh server running Ubuntu 24.04 or 26.04 that you can connect to with SSH, as root or as a user with passwordless `sudo`
+- A domain
+- An app with a Dockerfile, in a Git repo
+
+Install Goshen with [Rust](https://rustup.rs):
 
 ```bash
-goshen init
+cargo install --git https://github.com/zhamann/goshen
 ```
 
-`init` asks for the app's name, domain, server and databases, and writes `goshen.toml`. Then it connects to the server and, once you agree, installs Docker and starts a web proxy. If the repo already has a `goshen.toml`, it goes straight to the server, which is how you move to a new one.
+Then run these in your app's repo:
 
-Coding agents and scripts can pass the answers instead. `--yes` agrees to the server setup, so an agent should ask the server's owner first:
+```bash
+goshen init     # asks a few questions, writes goshen.toml and sets up the server
+goshen deploy   # builds the app on the server and puts it online
+```
+
+The first deploy tells you which DNS record to add. HTTPS starts working once the domain points to your server.
+
+To put another app on the same server, do the same in its repo.
+
+### With a coding agent
+
+Every question `init` asks has a flag, so an agent can run it too. `--yes` lets it set up the server without asking you.
 
 ```bash
 goshen init --name my-app --domain myapp.com --server 203.0.113.10 --database postgres --yes
 ```
 
-Then ship it:
-
-```bash
-goshen deploy
-```
-
-`deploy` sends the files Git would commit, builds them on the server and starts the new version. Visitors move to it only after it answers, so a deploy that fails leaves the old version up. HTTPS is automatic once the domain points to the server.
-
-You can deploy as many apps to one server as it has room for. Run `init` and `deploy` in each repo.
-
 ## Settings
 
-| Setting | Meaning |
+| Setting | What it does |
 |---|---|
-| `name` | The app's name on the server. No two apps can share one. |
-| `server` | Where to deploy: `203.0.113.10`, `ubuntu@203.0.113.10` or a host from your SSH config. The user is `root` unless you give one. |
-| `web.domain` | The domain the app is served at. |
-| `web.redirects` | Other domains that send visitors to `web.domain`, keeping the rest of the address, such as `["www.myapp.com"]`. |
-| `web.port` | The port the app listens on. Leave it out to use the one the Dockerfile exposes, or 3000 if it exposes none. |
-| `web.migrate` | A command that updates the database's tables, such as `npm run migrate`. It runs in the new version's container before visitors move to it. If it fails, the old version stays up. |
+| `name` | Names the app on the server. Each app needs its own. |
+| `server` | The server's address, such as `203.0.113.10` or `ubuntu@203.0.113.10`. A host from your SSH config works too. |
+| `web.domain` | The app's domain. |
+| `web.redirects` | Other domains that should redirect to it, such as `["www.myapp.com"]`. |
+| `web.port` | The port your app listens on. The default is the one your Dockerfile exposes, or 3000. |
+| `web.migrate` | A command to run before each new version goes live, such as a database migration. If it fails, the old version stays up. |
 
-The app gets that port in `PORT`. It has to listen on `0.0.0.0`, not `localhost`.
+Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment variable.
 
-## Secrets
+## Environment variables
 
-Put them in `.env.production`, which Git has to ignore. Goshen sends the variables to the running app and keeps them out of the build. Each deploy replaces them all.
+Put your app's production variables in `.env.production` and add that file to `.gitignore`. Goshen gives them to the app when it runs, and never to the build.
 
 ## Databases
 
-Add a section for each database the app needs, and the next deploy starts it and connects the app:
+Add a section to `goshen.toml`, and the next deploy starts the database and gives your app its URL:
 
-| Section | The app gets | |
-|---|---|---|
-| `[postgres]` | `DATABASE_URL` | Set `version`, such as `"19"` |
-| `[mysql]` | `DATABASE_URL` | Set `version` with two numbers, such as `"9.7"` |
-| `[sqlite]` | `DATABASE_URL`, which is `file:/data/app.db` | Has no settings. Everything in `/data` is kept between deploys. |
-| `[redis]` | `REDIS_URL` | Set `version`, such as `"8"` |
+| Section | Your app gets |
+|---|---|
+| `[postgres]` with `version = "19"` | `DATABASE_URL` |
+| `[mysql]` with `version = "9.7"` | `DATABASE_URL` |
+| `[sqlite]` | `DATABASE_URL`, a file in `/data` |
+| `[redis]` with `version = "8"` | `REDIS_URL` |
 
-An app can have Redis and one of the others. Only the app can reach its databases, and Goshen makes up their passwords.
+You can use one SQL database per app, with or without Redis. Apps that use SQLite go offline for a few seconds during a deploy, so that two versions never write to the file at once.
 
-With SQLite, the old version stops before the new one starts, so the two never write at once. The site is down for those few seconds.
+**Goshen doesn't back up your data.** [Managing databases](docs/databases.md) has the backup commands, and covers removing a database or changing its version.
 
-**Goshen doesn't back up your data.** Losing the server means losing its databases, so set up backups if the data matters. These run on the server as root, and print a copy you can save somewhere else:
-
-```bash
-docker exec goshen-my-app-postgres pg_dump --username app app
-docker exec goshen-my-app-mysql sh -c 'mysqldump --user=root --password="$MYSQL_ROOT_PASSWORD" --single-transaction app'
-```
-
-### Remove a database
-
-Take its section out of `goshen.toml` and deploy. Goshen asks whether to keep the data or delete it. Kept data stays on the server, and putting the section back reconnects it. With nobody there to answer, the deploy stops. `goshen deploy --keep-data` keeps the data without asking, and only a person can choose to delete it.
-
-## Change a database's version
-
-A newer release of the same version, such as Postgres `19.1` to `19.2`, needs only the new number in `goshen.toml` and a deploy. A new major version can't read the old one's data, so Goshen stops instead of trying. The data has to be copied, and the site is down while you do it.
-
-### Postgres
-
-On the server, as root, stop the app, save its data and remove the old Postgres. The old version's data stays on the server.
-
-```bash
-docker stop $(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.role=web) &&
-  docker exec goshen-my-app-postgres pg_dump --username app --clean --if-exists app > /root/my-app.sql &&
-  docker stop goshen-my-app-postgres &&
-  docker rm goshen-my-app-postgres
-```
-
-Change `version` in `goshen.toml` and run `goshen deploy`. The app starts with an empty database. Then load the data on the server:
-
-```bash
-docker exec --interactive goshen-my-app-postgres psql --username app --quiet --set ON_ERROR_STOP=1 app < /root/my-app.sql &&
-  docker restart $(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.role=web)
-```
-
-To go back, remove the new Postgres with the same last two commands, put the old version back in `goshen.toml` and deploy.
-
-## What it doesn't do
-
-- **Set up a firewall.** Only the proxy listens on the internet, but the server's other settings are up to you.
-- **Keep other files between deploys.** Anything an app writes outside its databases, or outside `/data` with SQLite, is lost when the next version replaces it.
-- **Remove apps.** Do that over SSH with Docker.
-
-## Contributing
-
-Bug reports and ideas are welcome. Code isn't yet: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Files your app saves anywhere else are lost on the next deploy, so keep uploads in a storage service, or in `/data` if you use SQLite.
 
 ## License
 
-[AGPL-3.0 or later](LICENSE). It covers Goshen, not the apps you deploy with it, so they can stay private. If you offer a changed version of Goshen to others, including over a network, you have to share its source with them.
+[AGPL-3.0-or-later](LICENSE). The license covers Goshen itself, not the apps you deploy with it.

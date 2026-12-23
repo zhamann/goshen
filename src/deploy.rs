@@ -121,7 +121,7 @@ fn check_versions(config: &Config, databases: &[Database], state: &State) -> Res
             && *current != database.series()
         {
             bail!(
-                "{} is running {engine} {current}, and Goshen can't move its data to {} yet. Nothing was changed.\nTo move it yourself, follow \"Change a database's version\" in Goshen's README.",
+                "{} is running {engine} {current}, and Goshen can't move its data to {} yet. Nothing was changed.\nTo move it yourself, see https://github.com/zhamann/goshen/blob/main/docs/databases.md#change-the-version",
                 config.name,
                 database.version
             );
