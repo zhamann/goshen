@@ -3,6 +3,7 @@ port=$3
 migrate=$4
 databases=$5
 removals=$6
+redirects=$7
 
 network=goshen-$name
 release=$(date -u +%Y%m%d%H%M%S)
@@ -57,8 +58,12 @@ if [[ -n $previous ]]; then
   done
 fi
 
-owner=$(docker ps --all --filter "label=goshen.domain=$domain" --format '{{.Label "goshen.app"}}' | head -n 1)
-[[ -z $owner || $owner == "$name" ]] || fail "$domain already belongs to $owner on this server."
+for host in $domain $redirects; do
+  for other in "$root"/proxy/sites/*.caddy; do
+    [[ -f $other && $other != "$site" ]] || continue
+    if grep -qxF "$host {" "$other"; then fail "$host already belongs to $(basename "$other" .caddy) on this server."; fi
+  done
+done
 
 step 'Sending the app'
 work=$(mktemp -d "$root/release.XXXXXX")
@@ -157,6 +162,9 @@ done
 step 'Going live'
 [[ ! -f $site ]] || cp "$site" "$work/previous"
 printf '%s {\n\treverse_proxy %s:%s\n}\n' "$domain" "$container" "$port" > "$work/site"
+for host in $redirects; do
+  printf '%s {\n\tredir https://%s{uri} permanent\n}\n' "$host" "$domain"
+done >> "$work/site"
 mv "$work/site" "$site"
 if ! docker exec goshen-proxy caddy reload --config /etc/caddy/Caddyfile > "$work/reload" 2>&1; then
   cat "$work/reload" >&2

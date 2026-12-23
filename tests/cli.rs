@@ -163,3 +163,13 @@ fn deploy_refuses_a_variable_that_goshen_sets() {
         ".env.production sets DATABASE_URL",
     );
 }
+
+#[test]
+fn deploy_refuses_a_domain_that_redirects_to_itself() {
+    let settings = format!("{SETTINGS}redirects = [\"www.myapp.com\", \"myapp.com\"]\n");
+    let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "myapp.com is listed twice",
+    );
+}

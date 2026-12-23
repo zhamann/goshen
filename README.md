@@ -53,6 +53,7 @@ You can deploy as many apps to one server as it has room for. Run `init` and `de
 | `name` | The app's name on the server. No two apps can share one. |
 | `server` | Where to deploy: `203.0.113.10`, `ubuntu@203.0.113.10` or a host from your SSH config. The user is `root` unless you give one. |
 | `web.domain` | The domain the app is served at. |
+| `web.redirects` | Other domains that send visitors to `web.domain`, keeping the rest of the address, such as `["www.myapp.com"]`. |
 | `web.port` | The port the app listens on. Leave it out to use the one the Dockerfile exposes, or 3000 if it exposes none. |
 | `web.migrate` | A command that updates the database's tables, such as `npm run migrate`. It runs in the new version's container before visitors move to it. If it fails, the old version stays up. |
 

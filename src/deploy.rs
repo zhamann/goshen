@@ -1,9 +1,10 @@
+use std::net::IpAddr;
 use std::path::Path;
 
 use anyhow::{Result, bail};
 use clap::Args;
 
-use crate::config::Config;
+use crate::config::{Config, Domain};
 use crate::database::Database;
 use crate::prompt::confirm;
 use crate::remote::{Remote, addresses_of};
@@ -77,6 +78,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             )
         })
         .collect();
+    let redirects: Vec<_> = config.web.redirects.iter().map(Domain::as_str).collect();
     remote.send(
         RELEASE,
         &[
@@ -86,6 +88,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             config.web.migrate.as_deref().unwrap_or_default(),
             &wanted.join("\n"),
             &removed.join("\n"),
+            &redirects.join(" "),
         ],
         |output| source.send(output),
     )?;
@@ -149,21 +152,43 @@ fn report_kept_data(config: &Config, databases: &[Database], state: &State) {
 }
 
 fn report(config: &Config, remote: &Remote) {
-    let domain = config.web.domain.as_str();
+    println!(
+        "\n{} is running at https://{}",
+        config.name, config.web.domain
+    );
     let server = remote.addresses();
-    let current = addresses_of(domain);
-    println!("\n{} is running at https://{domain}", config.name);
-    if current.iter().any(|address| server.contains(address)) {
-        println!("The first deploy can take a minute to get its HTTPS certificate.");
-    } else if current.is_empty() {
-        let target = server
-            .first()
-            .map_or(config.server.to_string(), ToString::to_string);
-        println!("To reach it, add this DNS record. HTTPS starts once it takes effect.");
-        println!("  {domain}  A  {target}");
-    } else {
+    let (missing, existing): (Vec<_>, Vec<_>) = config
+        .web
+        .domains()
+        .map(|domain| (domain, addresses_of(domain.as_str())))
+        .partition(|(_, addresses)| addresses.is_empty());
+    let elsewhere: Vec<_> = existing
+        .iter()
+        .filter(|(_, addresses)| !addresses.iter().any(|address| server.contains(address)))
+        .map(|(domain, _)| domain.to_string())
+        .collect();
+
+    if !missing.is_empty() {
+        println!("Add these DNS records. HTTPS starts once they take effect.");
+        for (domain, _) in missing {
+            match server.first() {
+                Some(address) => println!("  {domain}  {}  {address}", record_type(address)),
+                None => println!("  {domain}  A  {}", config.server),
+            }
+        }
+    }
+    if !elsewhere.is_empty() {
         println!(
-            "{domain} doesn't point straight at this server. That's fine behind a service such as Cloudflare. Otherwise, update its DNS record."
+            "These don't point straight at this server: {}. That's fine behind a service such as Cloudflare. Otherwise, update their DNS records.",
+            elsewhere.join(", ")
         );
+    }
+    println!("A new domain can take a minute to get its HTTPS certificate.");
+}
+
+fn record_type(address: &IpAddr) -> &'static str {
+    match address {
+        IpAddr::V4(_) => "A",
+        IpAddr::V6(_) => "AAAA",
     }
 }
