@@ -53,7 +53,7 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
     } else {
         set_up(&config.server, &remote, &state, agreed)?;
     }
-    println!("Run goshen deploy to put {} live.", config.name);
+    println!("Run goshen deploy to put {} online.", config.name);
     Ok(())
 }
 

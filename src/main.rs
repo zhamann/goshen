@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-/// Deploy the app in this folder to a server you own.
+/// Deploy web apps to your own server.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -24,9 +24,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Describe the app in goshen.toml and set up its server
+    /// Write goshen.toml and set up the server
     Init(init::Answers),
-    /// Put the app live on the server goshen.toml names
+    /// Build the app on the server and put it online
     Deploy(deploy::Options),
 }
 

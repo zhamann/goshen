@@ -1,6 +1,6 @@
 # Goshen
 
-Goshen is a command-line tool, `goshen`, that puts the app in a Git repo live on a server its owner controls. `goshen.toml` in the repo says what the app needs. `goshen init` writes that file and prepares the server, and `goshen deploy` ships the app. It's for people with one server and a few apps, so prefer leaving something out to adding a setting for it.
+Goshen is a command-line tool that deploys web apps to the user's own server. `goshen init` writes the app's `goshen.toml` and sets up the server, and `goshen deploy` puts the app online. It's for people with one server and a few apps, so prefer leaving something out to adding a setting for it.
 
 ## How it works
 
@@ -23,7 +23,7 @@ Goshen is a command-line tool, `goshen`, that puts the app in a Git repo live on
 ## Commands
 
 - `bin/verify` runs every quick check, stopping at the first failure. Run it after a change and read its whole output. It says how to install a tool it's missing. The pre-push hook and CI run it too.
-- `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/removal.rs` or `src/deploy.rs`, or the Postgres commands in `README.md`, which it runs.
+- `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/removal.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
 - `rust-toolchain.toml` pins the compiler for development and CI. `rust-version` in `Cargo.toml` is the oldest Rust that `cargo install goshen` works on. Raise it only when a dependency needs a newer one.
 - `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.
 
