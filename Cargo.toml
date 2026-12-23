@@ -9,7 +9,7 @@ repository = "https://github.com/zhamann/goshen"
 readme = "README.md"
 keywords = ["deploy", "docker", "self-hosted", "vps", "cli"]
 categories = ["command-line-utilities"]
-exclude = [".github", ".githooks", "bin"]
+exclude = [".github", ".githooks", "about.*", "bin", "npm"]
 
 [dependencies]
 anyhow = "1"
@@ -21,3 +21,9 @@ toml = "1"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true

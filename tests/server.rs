@@ -395,6 +395,11 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
     assert_succeeded(&server.deploy(&shop, ""));
 
     assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
+    let workflow = fs::read_to_string(shop.folder.path().join(".github/workflows/deploy.yml"));
+    assert!(workflow.unwrap().contains(concat!(
+        "npm install --global goshen@",
+        env!("CARGO_PKG_VERSION")
+    )));
     let replaced = server.secret();
     let again = server.goshen(&["connect", "github"], &shop, "");
     assert_succeeded(&again);

@@ -1,0 +1,14 @@
+{
+  "name": "goshen",
+  "description": "Deploy web apps to your own server with one command. Goshen sets up Docker, HTTPS and the database.",
+  "license": "AGPL-3.0-or-later",
+  "keywords": ["deploy", "deployment", "self-hosted", "vps", "docker", "server", "https", "postgres", "cli"],
+  "homepage": "https://github.com/zhamann/goshen#readme",
+  "bugs": "https://github.com/zhamann/goshen/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/zhamann/goshen.git", "directory": "npm" },
+  "bin": { "goshen": "goshen.js" },
+  "files": ["goshen.js", "programs", "THIRD-PARTY-LICENSES.txt"],
+  "os": ["darwin", "linux"],
+  "cpu": ["arm64", "x64"],
+  "engines": { "node": ">=18" }
+}

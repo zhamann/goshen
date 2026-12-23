@@ -118,11 +118,7 @@ fn main_branch(folder: &Path) -> String {
 
 fn write_workflow(folder: &Path, branch: &str) -> Result<()> {
     let path = folder.join(WORKFLOW);
-    let install = format!(
-        "cargo install --locked --git {} --tag v{}",
-        env!("CARGO_PKG_REPOSITORY"),
-        env!("CARGO_PKG_VERSION")
-    );
+    let install = format!("npm install --global goshen@{}", env!("CARGO_PKG_VERSION"));
     if path.exists() {
         println!("Kept {WORKFLOW} as it is. Check that it installs this version of Goshen:");
         println!("  {install}");
