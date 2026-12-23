@@ -49,10 +49,39 @@ jobs:
         run: sudo apparmor_parser --remove /etc/apparmor.d/usr.sbin.mysqld
       - run: bin/test-server ${{ matrix.ubuntu }}
 
+  package:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: bin/package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: dist/*.tgz
+
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+      - run: npm install --global ./goshen-*.tgz
+      - run: goshen --version
+
   check:
     name: Check
     if: ${{ always() }}
-    needs: [verify, server]
+    needs: [verify, server, package, install]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

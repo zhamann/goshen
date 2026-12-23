@@ -26,11 +26,13 @@ You need:
 - A domain
 - An app with a Dockerfile, in a Git repo
 
-Install Goshen with [Rust](https://rustup.rs):
+Install Goshen on your Mac or Linux computer with npm:
 
 ```bash
-cargo install --git https://github.com/zhamann/goshen
+npm install --global goshen
 ```
+
+Or with [Rust](https://rustup.rs), run `cargo install goshen`. On Windows, use it inside WSL.
 
 Then run these in your app's repo:
 

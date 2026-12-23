@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+[[ $(uname -sm) == 'Darwin arm64' ]] || {
+  echo 'package: needs a Mac with Apple silicon, which can build for every platform' >&2
+  exit 1
+}
+
+out=dist
+package=$out/package
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+about=0.9.3
+about_sum=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349
+
+rm -rf "$out"
+mkdir -p "$package/programs"
+cp npm/package.json npm/goshen.js README.md LICENSE "$package/"
+
+export MACOSX_DEPLOYMENT_TARGET=11.0
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+while read -r platform target; do
+  rustup target add "$target"
+  cargo build --profile dist --locked --target "$target"
+  mkdir "$package/programs/$platform"
+  cp "target/$target/dist/goshen" "$package/programs/$platform/"
+done << 'PLATFORMS'
+darwin-arm64 aarch64-apple-darwin
+darwin-x64 x86_64-apple-darwin
+linux-arm64 aarch64-unknown-linux-musl
+linux-x64 x86_64-unknown-linux-musl
+PLATFORMS
+
+tool=cargo-about-$about-aarch64-apple-darwin
+curl -sSfL "https://github.com/EmbarkStudios/cargo-about/releases/download/$about/$tool.tar.gz" -o "$out/about.tar.gz"
+shasum -a 256 -c - <<< "$about_sum  $out/about.tar.gz"
+tar -xzf "$out/about.tar.gz" -C "$out"
+"$out/$tool/cargo-about" generate --locked about.hbs -o "$package/THIRD-PARTY-LICENSES.txt"
+
+(cd "$package" && npm pkg set "version=$version")
+npm pack "./$package" --pack-destination "$out"

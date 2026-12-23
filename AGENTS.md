@@ -26,6 +26,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 
 - `bin/verify` runs every quick check, stopping at the first failure. Run it after a change and read its whole output. It says how to install a tool it's missing. The pre-push hook and CI run it too.
 - `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/connect.rs`, `src/deploy_key.rs`, `src/removal.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
+- `bin/package` builds the npm package for every platform into `dist/`, using `npm/`. It needs a Mac with Apple silicon. CI installs the result on each platform.
 - `rust-toolchain.toml` pins the compiler for development and CI. `rust-version` in `Cargo.toml` is the oldest Rust that `cargo install goshen` works on. Raise it only when a dependency needs a newer one.
 - `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.
 
@@ -41,6 +42,10 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 - Use the real implementation. `tests/cli.rs` runs the built program without a server, and `tests/server.rs` runs it against the throwaway one.
 - Never point a test at a real server. Apps, domains and addresses in tests and docs are made up.
 - Put unit tests beside their subject (`#[cfg(test)]` in the module).
+
+## Releases
+
+Land a `chore: release X.Y.Z` pull request that raises the version in `Cargo.toml` and `Cargo.lock`. Once it's on `main`, the release workflow runs CI, publishes to crates.io and npm, and makes the GitHub release. If it fails, re-run it: it skips what's already published. `goshen connect github` writes a workflow that installs the same version from npm, so a version has to reach npm.
 
 ## Git and pull requests
 
