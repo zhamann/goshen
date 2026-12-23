@@ -1,0 +1,24 @@
+name: Deploy
+
+on:
+  push:
+    branches: ['$BRANCH']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: $INSTALL
+        working-directory: ${{ runner.temp }}
+      - run: goshen deploy
+        env:
+          GOSHEN_DEPLOY_KEY: ${{ secrets.GOSHEN_DEPLOY_KEY }}

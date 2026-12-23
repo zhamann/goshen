@@ -9,13 +9,15 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 - The server keeps no list of apps. Container labels say which app and domain a container belongs to, and `/var/lib/goshen/proxy/sites/<app>.caddy` says which container is live. A container or image that file doesn't name is a leftover, and `release.sh` removes it.
 - Labels also say which databases an app has. Each one is a container named `goshen-<app>-<engine>` and a volume named `goshen-<app>-<engine>-<series>`. A series is the versions that can read the same data, and `src/database.rs` defines it. Data that no container uses is kept until someone deletes it.
 - `common.sh` and `databases.sh` are joined to the front of the scripts that need them.
+- `goshen connect github` adds a key to the server that can only run `gate.sh`. It checks each value the key sends, then runs the copies of `inspect.sh` and `release.sh` saved with it. Those copies match the Goshen version in the app's workflow, so raise the version in `Cargo.toml` when a change to either script changes what it's sent.
 - Each app has its own Docker network, joined only by the proxy, so apps can't reach each other.
 
 ## Rules
 
 - A deploy that fails at any point leaves the live version serving.
 - Never delete an app's data without a person confirming it.
-- `init` is the only command that installs anything on a server.
+- Treat everything a deploy key sends as hostile. It must never reach a root shell, another app or a delete.
+- Only `init` installs software on a server, and only `connect` gives out access to it.
 - A coding agent can do everything a person can. Each question `init` asks has a flag, and a question nobody answers stops the command and says what to do.
 - Secrets never enter the build, a command's arguments or the output.
 - Every error says what happened and what to do next, in plain words.
@@ -23,7 +25,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 ## Commands
 
 - `bin/verify` runs every quick check, stopping at the first failure. Run it after a change and read its whole output. It says how to install a tool it's missing. The pre-push hook and CI run it too.
-- `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/removal.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
+- `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/connect.rs`, `src/deploy_key.rs`, `src/removal.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
 - `rust-toolchain.toml` pins the compiler for development and CI. `rust-version` in `Cargo.toml` is the oldest Rust that `cargo install goshen` works on. Raise it only when a dependency needs a newer one.
 - `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.
 

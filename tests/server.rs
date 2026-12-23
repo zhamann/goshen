@@ -65,8 +65,11 @@ impl Server {
         )
         .unwrap();
         fs::create_dir(folder.join("bin")).unwrap();
-        fs::copy(fixture.join("ssh"), folder.join("bin/ssh")).unwrap();
-        fs::set_permissions(folder.join("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        for program in ["ssh", "gh"] {
+            let copy = folder.join("bin").join(program);
+            fs::copy(fixture.join(program), &copy).unwrap();
+            fs::set_permissions(copy, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     fn port(&self, inside: u16) -> String {
@@ -90,6 +93,16 @@ impl Server {
     }
 
     fn goshen(&self, arguments: &[&str], app: &App, answers: &str) -> Output {
+        self.goshen_with(arguments, app, answers, &[])
+    }
+
+    fn goshen_with(
+        &self,
+        arguments: &[&str],
+        app: &App,
+        answers: &str,
+        variables: &[(&str, &str)],
+    ) -> Output {
         let path = std::env::var("PATH").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_goshen"))
             .args(arguments)
@@ -99,6 +112,8 @@ impl Server {
                 format!("{}:{path}", self.files.path().join("bin").display()),
             )
             .env("GOSHEN_TEST_SSH_CONFIG", self.files.path().join("config"))
+            .env("GOSHEN_TEST_SECRET", self.files.path().join("secret"))
+            .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -119,6 +134,36 @@ impl Server {
 
     fn deploy(&self, app: &App, answers: &str) -> Output {
         self.goshen(&["deploy"], app, answers)
+    }
+
+    fn deploy_from_github(&self, app: &App) -> Output {
+        let secret = self.secret();
+        self.goshen_with(&["deploy"], app, "", &[("GOSHEN_DEPLOY_KEY", &secret)])
+    }
+
+    fn secret(&self) -> String {
+        fs::read_to_string(self.files.path().join("secret")).unwrap()
+    }
+
+    fn send_with_deploy_key(&self, request: &str, archive: &[u8]) -> Output {
+        let secret: toml::Table = self.secret().parse().unwrap();
+        let key = self.files.path().join("deploy-key");
+        fs::write(&key, secret["private_key"].as_str().unwrap()).unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut child = Command::new("ssh")
+            .args(["-F", "none", "-o", "IdentitiesOnly=yes"])
+            .args(["-o", "IdentityAgent=none", "-o", "BatchMode=yes"])
+            .args(["-o", "StrictHostKeyChecking=no"])
+            .args(["-o", "UserKnownHostsFile=/dev/null", "-i"])
+            .arg(key)
+            .args(["-p", &self.port(22), "admin@127.0.0.1", request])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(archive);
+        child.wait_with_output().unwrap()
     }
 
     fn visit(&self, domain: &str) -> String {
@@ -311,7 +356,11 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
 
     shop.write("Dockerfile", SITE);
     fs::remove_file(shop.folder.path().join(".env.production")).unwrap();
-    assert_refused(&server.deploy(&shop, ""), "which isn't here now");
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        format!("two|{SECRET}")
+    );
     shop.write(".env.production", "");
     assert_succeeded(&server.deploy(&shop, ""));
     assert_eq!(server.visit("shop.goshen.internal"), "two|");
@@ -330,6 +379,104 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
     );
     assert_eq!(count("image ls --quiet goshen/shop"), "1");
     assert_eq!(server.shell("find /var/lib/goshen -name 'release.*'"), "");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn github_can_deploy_its_own_app_and_nothing_else() {
+    let server = Server::start();
+    let shop = App::new("shop", "shop.goshen.internal");
+    shop.write(".env.production", "SECRET=kept\n");
+    assert_refused(
+        &server.goshen(&["connect", "github"], &shop, ""),
+        "Run goshen init first",
+    );
+    assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
+    assert_succeeded(&server.deploy(&shop, ""));
+
+    assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
+    let replaced = server.secret();
+    let again = server.goshen(&["connect", "github"], &shop, "");
+    assert_succeeded(&again);
+    assert!(everything(&again).contains("Kept .github/workflows/deploy.yml"));
+    assert_ne!(server.secret(), replaced);
+    assert_eq!(
+        server.shell("grep -c goshen-deploy-shop /home/admin/.ssh/authorized_keys"),
+        "1"
+    );
+    assert_succeeded(&server.goshen(&["init"], &shop, ""));
+
+    let checkout = App::new("shop", "shop.goshen.internal");
+    checkout.write("version", "two");
+    let pushed = server.deploy_from_github(&checkout);
+    assert_succeeded(&pushed);
+    assert!(!everything(&pushed).contains("kept"));
+    assert_eq!(server.visit("shop.goshen.internal"), "two|kept");
+
+    checkout.write(".env.production", "SECRET=changed\n");
+    assert_refused(&server.deploy_from_github(&checkout), "from your computer");
+    let blog = App::new("blog", "blog.goshen.internal");
+    assert_refused(&server.deploy_from_github(&blog), "This key deploys shop");
+    let moved = App::new("shop", "store.goshen.internal");
+    assert_refused(&server.deploy_from_github(&moved), "in a terminal");
+
+    let release = |domain: &str, port: &str, databases: &str, removals: &str| {
+        format!("release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1f")
+    };
+    let shop_domain = "shop.goshen.internal";
+    for request in [
+        "id".to_owned(),
+        "inspect; id".to_owned(),
+        "$(id)\"; id; \"".to_owned(),
+        release(shop_domain, "80\n}\nevil.com {", "", ""),
+        release("shop.goshen.internal {\n", "", "", ""),
+        release("../blog", "", "", ""),
+        release(shop_domain, "", "postgres 19 ../../blog", ""),
+        release(shop_domain, "", "evil/image 1 1", ""),
+        release(shop_domain, "", "", "postgres 19 delete"),
+    ] {
+        let answer = server.send_with_deploy_key(&request, &[]);
+        assert_refused(&answer, "This key can only deploy shop");
+        assert!(!everything(&answer).contains("uid="), "{request}");
+    }
+    for (trap, reason) in [
+        (
+            "rm source/Dockerfile && ln -s /etc/shadow source/Dockerfile",
+            "Dockerfile links to something outside",
+        ),
+        (
+            "rm -r source && ln -s /var/lib/goshen source",
+            "source links to something outside",
+        ),
+        (
+            "ln -s /etc/shadow variables",
+            "can't change shop's variables",
+        ),
+        (
+            "printf 'LD_PRELOAD=/data/evil.so' > variables",
+            "can't change shop's variables",
+        ),
+    ] {
+        let archive = trapped_archive(trap);
+        let answer = server.send_with_deploy_key(&release(shop_domain, "", "", ""), &archive);
+        assert_refused(&answer, reason);
+        assert!(!everything(&answer).contains("root:"), "{trap}");
+    }
+    assert_eq!(server.visit("shop.goshen.internal"), "two|kept");
+}
+
+fn trapped_archive(trap: &str) -> Vec<u8> {
+    let folder = TempDir::new().unwrap();
+    let script = format!(
+        "mkdir source && echo 'FROM scratch' > source/Dockerfile && touch complete && {trap} && tar -cf - *"
+    );
+    let output = Command::new("sh")
+        .args(["-ec", &script])
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    output.stdout
 }
 
 const POSTGRES_18: &str = "[postgres]\nversion = \"18\"\n";

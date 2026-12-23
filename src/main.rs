@@ -1,6 +1,8 @@
 mod config;
+mod connect;
 mod database;
 mod deploy;
+mod deploy_key;
 mod env_file;
 mod init;
 mod prompt;
@@ -28,6 +30,9 @@ enum Command {
     Init(init::Answers),
     /// Build the app on the server and put it online
     Deploy(deploy::Options),
+    /// Deploy on every push
+    #[command(subcommand)]
+    Connect(connect::Service),
 }
 
 fn main() -> ExitCode {
@@ -45,5 +50,6 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Init(answers) => init::run(&folder, answers),
         Command::Deploy(options) => deploy::run(&folder, &options),
+        Command::Connect(service) => connect::run(&folder, &service),
     }
 }

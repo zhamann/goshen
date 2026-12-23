@@ -1,0 +1,35 @@
+# Deploying from GitHub
+
+Deploy the app from your computer first, so the server has its environment variables. Then, at the top of its repo, run:
+
+```bash
+goshen connect github
+```
+
+You need the [GitHub CLI](https://cli.github.com), signed in as someone who can change the repo's settings. The command:
+
+1. Makes a key for this app and adds it to the server.
+2. Saves the key in the repo's GitHub secrets as `GOSHEN_DEPLOY_KEY`.
+3. Writes `.github/workflows/deploy.yml`.
+
+Commit the workflow and push. From then on, every push to the main branch deploys the app. To run your tests first, add them to the workflow before the `goshen deploy` step.
+
+## What the key can do
+
+The key deploys this one app. It can't open a shell on the server, delete a database's data or change the app's environment variables. A deploy that would need one of those, or that moves the app to another domain, stops and asks you to run it from your computer.
+
+Anyone who can push to the main branch can deploy, and the code they push runs with the app's variables and databases.
+
+## Change an environment variable
+
+Edit `.env.production` on your computer and run `goshen deploy`. Later deploys from GitHub keep the new values.
+
+## If GitHub can't reach the server
+
+GitHub's machines connect to your server over SSH. If its SSH port is only open to a private network, such as Tailscale or WireGuard, add a step before `goshen deploy` that joins that network.
+
+## Replace or remove the key
+
+Run `goshen connect github` again to replace the key. Do that too after changing the app's name or server, or after updating Goshen.
+
+To remove it, delete the line ending in `goshen-deploy-my-app` from `~/.ssh/authorized_keys` on the server, with your app's name in place of `my-app`. Then delete the workflow and the `GOSHEN_DEPLOY_KEY` secret.
