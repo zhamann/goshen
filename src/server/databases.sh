@@ -68,7 +68,7 @@ database_answers() {
   case $1 in
     postgres) docker exec "$2" pg_isready --quiet --username app --host 127.0.0.1 ;;
     mysql) docker exec "$2" mysqladmin ping --silent --host 127.0.0.1 ;;
-    redis) docker exec "$2" redis-cli ping | grep -qE 'PONG|NOAUTH' ;;
+    redis) [[ $(docker exec "$2" redis-cli ping) =~ PONG|NOAUTH ]] ;;
   esac > /dev/null 2>&1
 }
 

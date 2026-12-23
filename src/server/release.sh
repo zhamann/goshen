@@ -83,7 +83,7 @@ fi
 
 docker network inspect "$network" > /dev/null 2>&1 ||
   docker network create --label "goshen.app=$name" "$network" > /dev/null
-docker inspect --format '{{json .NetworkSettings.Networks}}' goshen-proxy | grep -qF "\"$network\":" ||
+[[ $(docker inspect --format '{{json .NetworkSettings.Networks}}' goshen-proxy) == *"\"$network\":"* ]] ||
   docker network connect "$network" goshen-proxy
 
 while read -r engine version series <&3; do
