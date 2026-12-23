@@ -28,7 +28,7 @@ pub struct Options {
 
 pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let config = Config::read(folder)?;
-    let source = Source::read(folder)?;
+    let source = Source::read(folder, config.web.context.as_deref())?;
     let databases = config.databases();
     check_variables(&source, &databases)?;
     let remote = match DeployKey::from_environment(&config)? {
@@ -96,6 +96,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             &wanted.join("\n"),
             &removed.join("\n"),
             &redirects.join(" "),
+            source.dockerfile()?,
         ],
         |output| source.send(output),
     )?;

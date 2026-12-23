@@ -151,6 +151,19 @@ fn deploy_needs_a_dockerfile() {
 }
 
 #[test]
+fn deploy_only_builds_from_a_folder_around_the_app() {
+    for (context, reason) in [
+        ("shared", "a folder this one is inside"),
+        ("../none", "no folder at ../none"),
+    ] {
+        let settings = format!("{SETTINGS}context = \"{context}\"\n");
+        let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
+        fs::create_dir(folder.path().join("shared")).unwrap();
+        assert_refused(&goshen(folder.path(), &["deploy"], ""), reason);
+    }
+}
+
+#[test]
 fn deploy_refuses_a_variable_that_goshen_sets() {
     let folder = repo(&[
         ("goshen.toml", &format!("{SETTINGS}\n[sqlite]\n")),

@@ -4,6 +4,7 @@ migrate=$4
 databases=$5
 removals=$6
 redirects=$7
+dockerfile=$8
 
 network=goshen-$name
 release=$(date -u +%Y%m%d%H%M%S)
@@ -74,9 +75,10 @@ sent=$work/sent
 mkdir "$sent"
 tar --extract --touch --no-same-owner --directory "$sent"
 [[ -f $sent/complete ]] || fail "The app didn't arrive in full."
-for link in source source/Dockerfile source/Dockerfile.dockerignore source/.dockerignore; do
-  [[ ! -L $sent/$link || $(realpath --canonicalize-missing "$sent/$link") == "$(realpath "$sent")"/source/* ]] ||
-    fail "${link#source/} links to something outside the app."
+source=$(realpath "$sent")/source
+for file in "$dockerfile" "$dockerfile.dockerignore" .dockerignore; do
+  [[ $(realpath --canonicalize-missing "$source/$file") == "$source"/* ]] ||
+    fail "$file links to something outside the app."
 done
 kept_variables=$root/apps/$name/variables
 variables=$sent/variables
@@ -88,7 +90,7 @@ elif [[ -n ${GOSHEN_KEY_DEPLOY:-} ]]; then
 fi
 
 step 'Building'
-docker build --progress plain --tag "$image" "$sent/source" || fail "The build failed."
+docker build --progress plain --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
 
 if [[ -z $port ]]; then
   mapfile -t exposed < <(docker image inspect --format '{{json .Config}}' "$image" |
