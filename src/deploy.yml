@@ -1,14 +1,14 @@
-name: Deploy
+name: Deploy $NAME
 
 on:
   push:
-    branches: ['$BRANCH']
+    branches: ['$BRANCH']$PATHS
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy
+  group: deploy-$NAME
 
 jobs:
   deploy:
@@ -19,6 +19,6 @@ jobs:
           persist-credentials: false
       - run: $INSTALL
         working-directory: ${{ runner.temp }}
-      - run: goshen deploy
+      - run: goshen deploy$FOLDER
         env:
-          GOSHEN_DEPLOY_KEY: ${{ secrets.GOSHEN_DEPLOY_KEY }}
+          GOSHEN_DEPLOY_KEY: ${{ secrets.$SECRET }}

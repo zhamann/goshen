@@ -13,27 +13,37 @@ use crate::env_file;
 pub const SECRETS: &str = ".env.production";
 
 pub struct Source {
-    folder: PathBuf,
+    context: PathBuf,
+    dockerfile: PathBuf,
     files: Vec<PathBuf>,
     variables: Option<Vec<(String, String)>>,
 }
 
 impl Source {
-    pub fn read(folder: &Path) -> Result<Self> {
-        let files = files_git_would_commit(folder)?;
-        if files.iter().any(|file| file == Path::new(SECRETS)) {
+    pub fn read(folder: &Path, context: Option<&Path>) -> Result<Self> {
+        let (context, app) = split_at_context(folder, context)?;
+        let files = files_git_would_commit(&context)?;
+        if files.contains(&app.join(SECRETS)) {
             bail!(
                 "Git doesn't ignore {SECRETS}, so its secrets could be committed. Add it to .gitignore first."
             );
         }
-        if !files.iter().any(|file| file == Path::new("Dockerfile")) {
+        let dockerfile = app.join("Dockerfile");
+        if !files.contains(&dockerfile) {
             bail!("There's no Dockerfile here. Goshen needs one to build the app.");
         }
         Ok(Self {
-            folder: folder.to_owned(),
+            context,
+            dockerfile,
             files,
             variables: read_variables(folder)?,
         })
+    }
+
+    pub fn dockerfile(&self) -> Result<&str> {
+        self.dockerfile
+            .to_str()
+            .context("The path to the Dockerfile has characters Goshen can't send")
     }
 
     pub fn has_variables(&self) -> bool {
@@ -53,7 +63,7 @@ impl Source {
         archive.mode(tar::HeaderMode::Deterministic);
         for file in &self.files {
             archive
-                .append_path_with_name(self.folder.join(file), Path::new("source").join(file))
+                .append_path_with_name(self.context.join(file), Path::new("source").join(file))
                 .with_context(|| format!("Can't send {}", file.display()))?;
         }
         if let Some(variables) = &self.variables {
@@ -67,6 +77,24 @@ impl Source {
         archive.into_inner()?.flush()?;
         Ok(())
     }
+}
+
+pub fn split_at_context(folder: &Path, context: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
+    let Some(context) = context else {
+        return Ok((folder.to_owned(), PathBuf::new()));
+    };
+    let folder = folder.canonicalize()?;
+    let context = folder.join(context).canonicalize().with_context(|| {
+        format!(
+            "There's no folder at {}, web.context's path",
+            context.display()
+        )
+    })?;
+    let Ok(app) = folder.strip_prefix(&context) else {
+        bail!("web.context has to be a folder this one is inside, such as \"../..\".");
+    };
+    let app = app.to_owned();
+    Ok((context, app))
 }
 
 fn append_text(archive: &mut Builder<impl Write>, name: &str, text: &str) -> Result<()> {

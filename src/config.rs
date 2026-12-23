@@ -2,7 +2,7 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
@@ -45,6 +45,8 @@ pub struct Web {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<Domain>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<NonZeroU16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
@@ -83,6 +85,7 @@ impl Config {
             web: Web {
                 domain,
                 redirects: Vec::new(),
+                context: None,
                 port: None,
                 migrate: None,
             },

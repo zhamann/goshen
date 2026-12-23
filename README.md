@@ -43,7 +43,17 @@ goshen deploy   # builds the app on the server and puts it online
 
 The first deploy tells you which DNS record to add. HTTPS starts working once the domain points to your server.
 
-To put another app on the same server, do the same in its repo.
+To put another app on the same server, do the same in its repo. If one repo holds several apps, run the commands in each app's folder. Each has its own `goshen.toml`, Dockerfile and `.env.production`.
+
+An app that uses code shared across the repo has to build from the top of it. For an app in `apps/shop`, set that in its `goshen.toml`:
+
+```toml
+[web]
+domain = "myapp.com"
+context = "../.."
+```
+
+The paths in its Dockerfile then start at the top of the repo.
 
 ### Deploy from GitHub
 
@@ -69,6 +79,7 @@ goshen init --name my-app --domain myapp.com --server 203.0.113.10 --database po
 | `server` | The server's address, such as `203.0.113.10` or `ubuntu@203.0.113.10`. A host from your SSH config works too. |
 | `web.domain` | The app's domain. |
 | `web.redirects` | Other domains that should redirect to it, such as `["www.myapp.com"]`. |
+| `web.context` | The folder to build from, when the app needs files from outside its own, such as `"../.."`. |
 | `web.port` | The port your app listens on. The default is the one your Dockerfile exposes, or 3000. |
 | `web.migrate` | A command to run before each new version goes live, such as a database migration. If it fails, the old version stays up. |
 

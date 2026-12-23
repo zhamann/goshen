@@ -1,6 +1,6 @@
 # Deploying from GitHub
 
-Deploy the app from your computer first, so the server has its environment variables. Then, at the top of its repo, run:
+Deploy the app from your computer first, so the server has its environment variables. Then, in the folder that has its `goshen.toml`, run:
 
 ```bash
 goshen connect github
@@ -12,7 +12,13 @@ You need the [GitHub CLI](https://cli.github.com), signed in as someone who can 
 2. Saves the key in the repo's GitHub secrets as `GOSHEN_DEPLOY_KEY`.
 3. Writes `.github/workflows/deploy.yml`.
 
-Commit the workflow and push. From then on, every push to the main branch deploys the app. To run your tests first, add them to the workflow before the `goshen deploy` step.
+Commit the workflow and push. From then on, pushes to the main branch deploy the app. To run your tests first, add them to the workflow before the `goshen deploy` step.
+
+## Several apps in one repo
+
+Run the command in each app's folder. Each app gets its own key and its own workflow, such as `deploy-shop.yml` and `GOSHEN_DEPLOY_KEY_SHOP`.
+
+An app deploys when something changes in the folder it builds from, which is its own unless `goshen.toml` sets `context`. If that's the whole repo, every push deploys the app. To deploy less often, add [`paths`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore) to its workflow.
 
 ## What the key can do
 
@@ -32,4 +38,4 @@ GitHub's machines connect to your server over SSH. If its SSH port is only open 
 
 Run `goshen connect github` again to replace the key. Do that too after changing the app's name or server, or after updating Goshen.
 
-To remove it, delete the line ending in `goshen-deploy-my-app` from `~/.ssh/authorized_keys` on the server, with your app's name in place of `my-app`. Then delete the workflow and the `GOSHEN_DEPLOY_KEY` secret.
+To remove it, delete the line ending in `goshen-deploy-my-app` from `~/.ssh/authorized_keys` on the server, with your app's name in place of `my-app`. Then delete the workflow and the secret it uses.

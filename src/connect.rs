@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -11,15 +11,14 @@ use crate::deploy;
 use crate::deploy_key::{DeployKey, KeyPair, VARIABLE};
 use crate::remote::Remote;
 use crate::server;
+use crate::source::split_at_context;
 
 const CONNECT: &str = include_str!("server/connect.sh");
 const GATE: &str = include_str!("server/gate.sh");
 
-const WORKFLOW: &str = ".github/workflows/deploy.yml";
-
 #[derive(Subcommand)]
 pub enum Service {
-    /// Deploy on every push to the repo's main branch, using GitHub Actions
+    /// Deploy on pushes to the repo's main branch, using GitHub Actions
     Github,
 }
 
@@ -31,9 +30,7 @@ pub fn run(folder: &Path, service: &Service) -> Result<()> {
 
 fn connect_github(folder: &Path) -> Result<()> {
     let config = Config::read(folder)?;
-    if !git(folder, &["rev-parse", "--show-prefix"])?.is_empty() {
-        bail!("Run this at the top of the Git repo, where GitHub looks for workflows.");
-    }
+    let place = Place::find(folder, &config)?;
     let repo = github_repo(folder)?;
     let remote = Remote::new(&config.server);
     let address = remote.address()?;
@@ -53,16 +50,83 @@ fn connect_github(folder: &Path) -> Result<()> {
         ],
     )?;
     let key = DeployKey::new(&config, address, &host_keys, pair.private);
-    set_secret(folder, &repo, &key.to_text()?)?;
+    set_secret(folder, &repo, &place.secret, &key.to_text()?)?;
     println!(
         "{repo} now has a key that can only deploy {} to {}.",
         config.name, config.server
     );
 
     let branch = main_branch(folder);
-    write_workflow(folder, &branch)?;
-    println!("Commit it and push to {branch}. Every push to {branch} then deploys the app.");
+    place.write_workflow(&config, &branch)?;
+    println!("Commit it and push to {branch}. Pushes to {branch} then deploy the app.");
     Ok(())
+}
+
+struct Place {
+    repo: PathBuf,
+    app: String,
+    context: String,
+    workflow: String,
+    secret: String,
+}
+
+impl Place {
+    fn find(folder: &Path, config: &Config) -> Result<Self> {
+        let (context, _) = split_at_context(folder, config.web.context.as_deref())?;
+        let app = git(folder, &["rev-parse", "--show-prefix"])?;
+        let is_whole_repo = app.is_empty();
+        Ok(Self {
+            repo: git(folder, &["rev-parse", "--show-toplevel"])?.into(),
+            context: git(&context, &["rev-parse", "--show-prefix"])?,
+            app,
+            workflow: if is_whole_repo {
+                ".github/workflows/deploy.yml".to_owned()
+            } else {
+                format!(".github/workflows/deploy-{}.yml", config.name)
+            },
+            secret: if is_whole_repo {
+                VARIABLE.to_owned()
+            } else {
+                let name = config.name.as_str().to_uppercase().replace('-', "_");
+                format!("{VARIABLE}_{name}")
+            },
+        })
+    }
+
+    fn write_workflow(&self, config: &Config, branch: &str) -> Result<()> {
+        let path = self.repo.join(&self.workflow);
+        let install = format!("npm install --global goshen@{}", env!("CARGO_PKG_VERSION"));
+        if path.exists() {
+            println!(
+                "Kept {} as it is. Check that it installs this version of Goshen:",
+                self.workflow
+            );
+            println!("  {install}");
+            return Ok(());
+        }
+        let paths = if self.context.is_empty() {
+            String::new()
+        } else {
+            format!("\n    paths: ['{}**']", self.context)
+        };
+        let folder = if self.app.is_empty() {
+            String::new()
+        } else {
+            format!("\n        working-directory: {}", self.app)
+        };
+        let text = include_str!("deploy.yml")
+            .replace("$NAME", config.name.as_str())
+            .replace("$BRANCH", branch)
+            .replace("$PATHS", &paths)
+            .replace("$INSTALL", &install)
+            .replace("$FOLDER", &folder)
+            .replace("$SECRET", &self.secret);
+        fs::create_dir_all(path.parent().context("The workflow has no folder")?)
+            .and_then(|()| fs::write(&path, text))
+            .with_context(|| format!("Can't write {}", self.workflow))?;
+        println!("Wrote {}", self.workflow);
+        Ok(())
+    }
 }
 
 fn github_repo(folder: &Path) -> Result<String> {
@@ -85,9 +149,9 @@ fn github_repo(folder: &Path) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-fn set_secret(folder: &Path, repo: &str, value: &str) -> Result<()> {
+fn set_secret(folder: &Path, repo: &str, name: &str, value: &str) -> Result<()> {
     let mut child = Command::new("gh")
-        .args(["secret", "set", VARIABLE, "--repo", repo])
+        .args(["secret", "set", name, "--repo", repo])
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -114,24 +178,6 @@ fn main_branch(folder: &Path) -> String {
     .ok()
     .and_then(|branch| Some(branch.strip_prefix("origin/")?.to_owned()))
     .unwrap_or_else(|| "main".to_owned())
-}
-
-fn write_workflow(folder: &Path, branch: &str) -> Result<()> {
-    let path = folder.join(WORKFLOW);
-    let install = format!("npm install --global goshen@{}", env!("CARGO_PKG_VERSION"));
-    if path.exists() {
-        println!("Kept {WORKFLOW} as it is. Check that it installs this version of Goshen:");
-        println!("  {install}");
-        return Ok(());
-    }
-    let text = include_str!("deploy.yml")
-        .replace("$BRANCH", branch)
-        .replace("$INSTALL", &install);
-    fs::create_dir_all(path.parent().context("The workflow has no folder")?)
-        .and_then(|()| fs::write(&path, text))
-        .with_context(|| format!("Can't write {WORKFLOW}"))?;
-    println!("Wrote {WORKFLOW}");
-    Ok(())
 }
 
 fn git(folder: &Path, arguments: &[&str]) -> Result<String> {

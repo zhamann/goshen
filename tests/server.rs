@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
@@ -204,14 +204,21 @@ impl Drop for Server {
 }
 
 struct App {
-    folder: TempDir,
+    repo: TempDir,
+    folder: PathBuf,
 }
 
 impl App {
     fn new(name: &str, domain: &str) -> Self {
-        let folder = TempDir::new().unwrap();
-        output("git", &["init", "--quiet", folder.path().to_str().unwrap()]);
-        let app = Self { folder };
+        Self::in_folder("", name, domain)
+    }
+
+    fn in_folder(place: &str, name: &str, domain: &str) -> Self {
+        let repo = TempDir::new().unwrap();
+        output("git", &["init", "--quiet", repo.path().to_str().unwrap()]);
+        let folder = repo.path().join(place);
+        fs::create_dir_all(&folder).unwrap();
+        let app = Self { repo, folder };
         app.write(
             "goshen.toml",
             &format!(
@@ -225,7 +232,7 @@ impl App {
     }
 
     fn redirect_from(&self, domains: &str) {
-        let settings = fs::read_to_string(self.folder.path().join("goshen.toml")).unwrap();
+        let settings = fs::read_to_string(self.folder.join("goshen.toml")).unwrap();
         self.write(
             "goshen.toml",
             &format!("{settings}redirects = [{domains}]\n"),
@@ -252,7 +259,7 @@ impl App {
     }
 
     fn write(&self, name: &str, text: &str) {
-        fs::write(self.folder.path().join(name), text).unwrap();
+        fs::write(self.folder.join(name), text).unwrap();
     }
 }
 
@@ -355,7 +362,7 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
     );
 
     shop.write("Dockerfile", SITE);
-    fs::remove_file(shop.folder.path().join(".env.production")).unwrap();
+    fs::remove_file(shop.folder.join(".env.production")).unwrap();
     assert_succeeded(&server.deploy(&shop, ""));
     assert_eq!(
         server.visit("shop.goshen.internal"),
@@ -395,7 +402,7 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
     assert_succeeded(&server.deploy(&shop, ""));
 
     assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
-    let workflow = fs::read_to_string(shop.folder.path().join(".github/workflows/deploy.yml"));
+    let workflow = fs::read_to_string(shop.folder.join(".github/workflows/deploy.yml"));
     assert!(workflow.unwrap().contains(concat!(
         "npm install --global goshen@",
         env!("CARGO_PKG_VERSION")
@@ -426,7 +433,9 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
     assert_refused(&server.deploy_from_github(&moved), "in a terminal");
 
     let release = |domain: &str, port: &str, databases: &str, removals: &str| {
-        format!("release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1f")
+        format!(
+            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f"
+        )
     };
     let shop_domain = "shop.goshen.internal";
     for request in [
@@ -444,6 +453,11 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         assert_refused(&answer, "This key can only deploy shop");
         assert!(!everything(&answer).contains("uid="), "{request}");
     }
+    let outside = release(shop_domain, "", "", "").replace("Dockerfile", "../../../deploy.lock");
+    assert_refused(
+        &server.send_with_deploy_key(&outside, &trapped_archive("true")),
+        "links to something outside",
+    );
     for (trap, reason) in [
         (
             "rm source/Dockerfile && ln -s /etc/shadow source/Dockerfile",
@@ -451,7 +465,7 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         ),
         (
             "rm -r source && ln -s /var/lib/goshen source",
-            "source links to something outside",
+            "Dockerfile links to something outside",
         ),
         (
             "ln -s /etc/shadow variables",
@@ -467,6 +481,41 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         assert_refused(&answer, reason);
         assert!(!everything(&answer).contains("root:"), "{trap}");
     }
+    assert_eq!(server.visit("shop.goshen.internal"), "two|kept");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn an_app_can_share_its_repo_and_build_from_all_of_it() {
+    let server = Server::start();
+    let shop = App::in_folder("apps/shop", "shop", "shop.goshen.internal");
+    let settings = fs::read_to_string(shop.folder.join("goshen.toml")).unwrap();
+    shop.write("goshen.toml", &format!("{settings}context = \"../..\"\n"));
+    shop.write(".env.production", "SECRET=kept\n");
+    shop.write(
+        "Dockerfile",
+        &SITE.replace("COPY version", "COPY shared/version"),
+    );
+    fs::remove_file(shop.folder.join("version")).unwrap();
+    let shared = shop.repo.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("version"), "one").unwrap();
+
+    assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(server.visit("shop.goshen.internal"), "one|kept");
+
+    assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
+    let workflow = shop.repo.path().join(".github/workflows/deploy-shop.yml");
+    let workflow = fs::read_to_string(workflow).unwrap();
+    assert!(workflow.contains("working-directory: apps/shop/"));
+    assert!(workflow.contains("secrets.GOSHEN_DEPLOY_KEY_SHOP }}"));
+    assert!(!workflow.contains("paths:"));
+    assert!(!workflow.replace("${{", "").contains('$'));
+
+    fs::write(shared.join("version"), "two").unwrap();
+    fs::remove_file(shop.folder.join(".env.production")).unwrap();
+    assert_succeeded(&server.deploy_from_github(&shop));
     assert_eq!(server.visit("shop.goshen.internal"), "two|kept");
 }
 
