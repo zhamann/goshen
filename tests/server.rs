@@ -1,0 +1,432 @@
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use tempfile::TempDir;
+
+const SITE: &str = "FROM busybox:1.38.0-musl
+COPY version /version
+CMD mkdir -p /www && printf '%s|%s' \"$(cat /version)\" \"$SECRET\" > /www/index.html && exec httpd -f -p \"$PORT\" -h /www
+";
+const SECRET: &str = "pa$$ \"quoted\" `x`\nsecond line";
+
+struct Server {
+    container: String,
+    files: TempDir,
+}
+
+impl Server {
+    fn start() -> Self {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/server");
+        let container = output(
+            "docker",
+            &[
+                "run",
+                "--detach",
+                "--privileged",
+                "--network",
+                "goshen-test",
+                "--publish",
+                "127.0.0.1::22",
+                "--publish",
+                "127.0.0.1::443",
+                "goshen-test-server",
+            ],
+        );
+        let server = Self {
+            container,
+            files: TempDir::new().unwrap(),
+        };
+        server.accept_key(&fixture);
+        server
+    }
+
+    fn accept_key(&self, fixture: &Path) {
+        let folder = self.files.path();
+        let key = folder.join("key");
+        output(
+            "ssh-keygen",
+            &["-q", "-t", "ed25519", "-N", "", "-f", key.to_str().unwrap()],
+        );
+        let public = fs::read_to_string(folder.join("key.pub")).unwrap();
+        self.shell(&format!(
+            "umask 022; install -d -m 700 -o admin -g admin /home/admin/.ssh && echo '{}' > /home/admin/.ssh/authorized_keys && until ss -Hltn 'sport = :22' | grep -q .; do sleep 0.2; done",
+            public.trim()
+        ));
+        fs::write(
+            folder.join("config"),
+            format!(
+                "Host *\n  HostName 127.0.0.1\n  Port {}\n  IdentityFile {}\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n",
+                self.port(22),
+                key.display()
+            ),
+        )
+        .unwrap();
+        fs::create_dir(folder.join("bin")).unwrap();
+        fs::copy(fixture.join("ssh"), folder.join("bin/ssh")).unwrap();
+        fs::set_permissions(folder.join("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn port(&self, inside: u16) -> String {
+        let address = output("docker", &["port", &self.container, &inside.to_string()]);
+        address.rsplit_once(':').unwrap().1.to_owned()
+    }
+
+    fn shell(&self, script: &str) -> String {
+        output(
+            "docker",
+            &[
+                "exec",
+                &self.container,
+                "timeout",
+                "20",
+                "bash",
+                "-ec",
+                script,
+            ],
+        )
+    }
+
+    fn goshen(&self, arguments: &[&str], app: &App, answers: &str) -> Output {
+        let path = std::env::var("PATH").unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goshen"))
+            .args(arguments)
+            .current_dir(&app.folder)
+            .env(
+                "PATH",
+                format!("{}:{path}", self.files.path().join("bin").display()),
+            )
+            .env("GOSHEN_TEST_SSH_CONFIG", self.files.path().join("config"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answers.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn init(&self, app: &App, answers: &str) -> Output {
+        self.goshen(&["init"], app, answers)
+    }
+
+    fn deploy(&self, app: &App, answers: &str) -> Output {
+        self.goshen(&["deploy"], app, answers)
+    }
+
+    fn visit(&self, domain: &str) -> String {
+        let port = self.port(443);
+        output(
+            "curl",
+            &[
+                "--silent",
+                "--show-error",
+                "--fail",
+                "--insecure",
+                "--retry",
+                "20",
+                "--retry-delay",
+                "1",
+                "--retry-all-errors",
+                "--resolve",
+                &format!("{domain}:{port}:127.0.0.1"),
+                &format!("https://{domain}:{port}/"),
+            ],
+        )
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "--force", "--volumes", &self.container])
+            .output();
+    }
+}
+
+struct App {
+    folder: TempDir,
+}
+
+impl App {
+    fn new(name: &str, domain: &str) -> Self {
+        let folder = TempDir::new().unwrap();
+        output("git", &["init", "--quiet", folder.path().to_str().unwrap()]);
+        let app = Self { folder };
+        app.write(
+            "goshen.toml",
+            &format!(
+                "name = \"{name}\"\nserver = \"admin@server\"\n\n[web]\ndomain = \"{domain}\"\n"
+            ),
+        );
+        app.write(".gitignore", ".env*\n");
+        app.write("Dockerfile", SITE);
+        app.write("version", "one");
+        app
+    }
+
+    fn counter(databases: &str) -> Self {
+        let app = Self::new("counter", "counter.goshen.internal");
+        app.write("Dockerfile", include_str!("counter/Dockerfile"));
+        app.write("count", include_str!("counter/count"));
+        app.set_databases(databases);
+        app
+    }
+
+    fn set_databases(&self, databases: &str) {
+        self.set("migrate = \"sh /count migrate\"", databases);
+    }
+
+    fn set(&self, web: &str, databases: &str) {
+        self.write(
+            "goshen.toml",
+            &format!("name = \"counter\"\nserver = \"admin@server\"\n\n[web]\ndomain = \"counter.goshen.internal\"\n{web}\n\n{databases}"),
+        );
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.folder.path().join(name), text).unwrap();
+    }
+}
+
+fn output(program: &str, arguments: &[&str]) -> String {
+    let output = Command::new(program).args(arguments).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{program} {arguments:?}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn assert_succeeded(output: &Output) {
+    assert!(output.status.success(), "{}", everything(output));
+}
+
+fn assert_refused(output: &Output, reason: &str) {
+    assert!(!output.status.success());
+    assert!(
+        everything(output).contains(reason),
+        "{}",
+        everything(output)
+    );
+}
+
+fn everything(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn a_server_is_left_alone_until_it_fits_and_someone_agrees() {
+    let server = Server::start();
+    let shop = App::new("shop", "shop.goshen.internal");
+
+    server.shell("systemd-run --quiet --unit busy perl -e 'socket(WEB, 2, 1, 0); bind(WEB, pack(q(Snx12), 2, 80)) or die; listen(WEB, 1); sleep'; until ss -Hltn 'sport = :80' | grep -q .; do sleep 0.2; done");
+    assert_refused(
+        &server.init(&shop, "y\n"),
+        "already uses port 80 or 443 for perl",
+    );
+    server.shell("systemctl stop busy");
+
+    assert_refused(&server.init(&shop, "n\n"), "The server wasn't changed");
+    assert_refused(&server.init(&shop, ""), "Pass --yes");
+    assert_refused(&server.deploy(&shop, ""), "Run goshen init first");
+    assert_eq!(server.shell("command -v docker || true"), "");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn a_blank_server_runs_apps_and_keeps_them_up() {
+    let server = Server::start();
+    let shop = App::new("shop", "shop.goshen.internal");
+    shop.write(
+        ".env.production",
+        "SECRET='pa$$ \"quoted\" `x`\nsecond line'\n",
+    );
+
+    assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
+    assert_succeeded(&server.init(&shop, ""));
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        format!("one|{SECRET}")
+    );
+
+    let blog = App::new("blog", "shop.goshen.internal");
+    assert_refused(&server.deploy(&blog, ""), "already belongs to shop");
+    let blog = App::new("blog", "blog.goshen.internal");
+    assert_succeeded(&server.deploy(&blog, ""));
+    assert_eq!(server.visit("blog.goshen.internal"), "one|");
+
+    shop.write("version", "two");
+    shop.write("Dockerfile", "FROM busybox:1.38.0-musl\nRUN exit 1\n");
+    assert_refused(&server.deploy(&shop, ""), "The build failed");
+    shop.write(
+        "Dockerfile",
+        "FROM busybox:1.38.0-musl\nCMD echo no database; exit 1\n",
+    );
+    let crash = server.deploy(&shop, "");
+    assert_refused(&crash, "stopped right after it started");
+    assert_refused(&crash, "no database");
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        format!("one|{SECRET}")
+    );
+
+    shop.write("Dockerfile", SITE);
+    fs::remove_file(shop.folder.path().join(".env.production")).unwrap();
+    assert_refused(&server.deploy(&shop, ""), "which isn't here now");
+    shop.write(".env.production", "");
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(server.visit("shop.goshen.internal"), "two|");
+    assert_eq!(server.visit("blog.goshen.internal"), "one|");
+
+    let renamed = App::new("shop", "store.goshen.internal");
+    renamed.write(".env.production", "");
+    assert_refused(&server.deploy(&renamed, "n\n"), "Nothing was changed");
+    assert_succeeded(&server.deploy(&renamed, "y\n"));
+    assert_eq!(server.visit("store.goshen.internal"), "one|");
+
+    let count = |command: &str| server.shell(&format!("docker {command} | wc -l"));
+    assert_eq!(
+        count("ps --all --quiet --filter label=goshen.app=shop"),
+        "1"
+    );
+    assert_eq!(count("image ls --quiet goshen/shop"), "1");
+    assert_eq!(server.shell("find /var/lib/goshen -name 'release.*'"), "");
+}
+
+const POSTGRES_18: &str = "[postgres]\nversion = \"18\"\n";
+const POSTGRES_19: &str = "[postgres]\nversion = \"19\"\n";
+const REDIS: &str = "[redis]\nversion = \"8\"\n";
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
+    let server = Server::start();
+    let app = App::counter(&format!("{POSTGRES_19}{REDIS}"));
+    let counts = || server.visit("counter.goshen.internal");
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "1|1");
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "2|2");
+
+    let backups = readme_commands("doesn't back up your data");
+    let backup = backups[0].lines().find(|line| line.contains("postgres"));
+    assert!(server.shell(backup.unwrap()).contains("COPY public.starts"));
+
+    app.set("migrate = \"exit 1\"", &format!("{POSTGRES_19}{REDIS}"));
+    assert_refused(&server.deploy(&app, ""), "The migration failed");
+    assert_eq!(counts(), "2|2");
+
+    app.set_databases(REDIS);
+    assert_refused(&server.deploy(&app, ""), "Pass --keep-data");
+    assert_refused(&server.deploy(&app, "cancel\n"), "Nothing was changed");
+    assert_eq!(counts(), "2|2");
+    let kept = server.goshen(&["deploy", "--keep-data"], &app, "");
+    assert_succeeded(&kept);
+    assert!(everything(&kept).contains("docker volume rm goshen-counter-postgres-19"));
+    assert_eq!(counts(), "none|3");
+
+    app.set_databases(&format!("{POSTGRES_19}{REDIS}"));
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "3|4");
+
+    app.set_databases(REDIS);
+    let delete = |typed: &str| server.deploy(&app, &format!("delete\n{typed}\n"));
+    assert_refused(&delete("conter"), "nothing was changed");
+    assert_eq!(counts(), "3|4");
+    assert_succeeded(&delete("counter"));
+    assert_eq!(counts(), "none|5");
+    assert_eq!(
+        server.shell("docker volume ls --quiet --filter label=goshen.app=counter"),
+        "goshen-counter-redis-8"
+    );
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn the_readme_moves_postgres_data_to_a_new_major_version() {
+    let server = Server::start();
+    let app = App::counter(POSTGRES_18);
+    let counts = || server.visit("counter.goshen.internal");
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "2");
+
+    app.set_databases(POSTGRES_19);
+    assert_refused(&server.deploy(&app, ""), "can't move its data to 19");
+    assert_eq!(counts(), "2");
+
+    let guide = readme_commands("### Postgres");
+    server.shell(&guide[0]);
+    assert_succeeded(&server.deploy(&app, ""));
+    server.shell(&guide[1]);
+    assert_eq!(counts(), "3");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
+    let server = Server::start();
+    let app = App::counter("[mysql]\nversion = \"9.7\"\n");
+    let counts = || server.visit("counter.goshen.internal");
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "1");
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "2");
+
+    let backups = readme_commands("doesn't back up your data");
+    let backup = backups[0].lines().find(|line| line.contains("mysql"));
+    assert!(
+        server
+            .shell(backup.unwrap())
+            .contains("INSERT INTO `starts`")
+    );
+
+    app.set_databases("[sqlite]\n");
+    assert_succeeded(&server.deploy(&app, "delete\ncounter\n"));
+    assert_eq!(counts(), "1");
+    assert_eq!(
+        server.shell("docker volume ls --quiet --filter label=goshen.app=counter"),
+        "goshen-counter-sqlite-3"
+    );
+
+    let restarted = "2";
+    app.write("Dockerfile", "FROM alpine:3.25\nCMD exit 1\n");
+    app.set("", "[sqlite]\n");
+    assert_refused(&server.deploy(&app, ""), "stopped right after it started");
+    assert_eq!(counts(), restarted);
+
+    app.write("Dockerfile", include_str!("counter/Dockerfile"));
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "3");
+}
+
+fn readme_commands(heading: &str) -> Vec<String> {
+    let readme = include_str!("../README.md").replace("my-app", "counter");
+    let (_, section) = readme.split_once(heading).unwrap();
+    section
+        .split("```bash\n")
+        .skip(1)
+        .take(2)
+        .map(|block| block.split("```").next().unwrap().to_owned())
+        .collect()
+}

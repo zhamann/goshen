@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+case ${DATABASE_URL:-} in
+  postgres:*) sql() { psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --tuples-only --no-align --quiet --command "$1"; } ;;
+  mysql:*)
+    password=${DATABASE_URL#mysql://app:}
+    password=${password%@*}
+    sql() { mariadb --host mysql --user app --password="$password" --skip-ssl --skip-column-names app --execute "$1"; }
+    ;;
+  file:*) sql() { sqlite3 "${DATABASE_URL#file:}" "$1"; } ;;
+  *) sql() { echo none; } ;;
+esac
+
+if [ "${1:-}" = migrate ]; then
+  sql 'CREATE TABLE IF NOT EXISTS starts (id INT)'
+  exit
+fi
+
+sql 'INSERT INTO starts VALUES (1)' > /dev/null
+starts=$(sql 'SELECT COUNT(*) FROM starts')
+if [ -n "${REDIS_URL:-}" ]; then
+  starts="$starts|$(redis-cli -u "$REDIS_URL" --no-auth-warning INCR starts)"
+fi
+mkdir -p /tmp/www
+printf '%s' "$starts" > /tmp/www/index.html
+exec busybox-extras httpd -f -p "$PORT" -h /tmp/www

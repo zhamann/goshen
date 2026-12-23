@@ -1,0 +1,29 @@
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Unicode-3.0"]
+exceptions = [{ crate = "goshen", allow = ["AGPL-3.0-or-later"] }]
+
+[bans]
+multiple-versions = "allow"
+deny = [
+    { crate = "mockall", reason = "test the real implementation" },
+    { crate = "mockito", reason = "test the real implementation" },
+    { crate = "mockers", reason = "test the real implementation" },
+    { crate = "mocktopus", reason = "test the real implementation" },
+    { crate = "faux", reason = "test the real implementation" },
+    { crate = "double", reason = "test the real implementation" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

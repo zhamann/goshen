@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/ssh -F "$GOSHEN_TEST_SSH_CONFIG" "$@"

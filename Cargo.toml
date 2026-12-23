@@ -1,0 +1,25 @@
+[package]
+name = "goshen"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "Deploy the app in a Git repo to a server you own, from one small file."
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/zhamann/goshen"
+readme = "README.md"
+keywords = ["deploy", "docker", "self-hosted", "vps", "cli"]
+categories = ["command-line-utilities"]
+exclude = [".github", ".githooks", "bin"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+serde = { version = "1", features = ["derive"] }
+tar = { version = "0.4", default-features = false }
+toml = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"

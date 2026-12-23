@@ -1,0 +1,310 @@
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroU16;
+use std::path::Path;
+use std::str::FromStr;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::database::{Database, Engine};
+
+pub const FILE: &str = "goshen.toml";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub name: Name,
+    pub server: Server,
+    pub web: Web,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<Versioned>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mysql: Option<Versioned>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqlite: Option<Sqlite>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redis: Option<Versioned>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Versioned {
+    pub version: Version,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sqlite {}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Web {
+    pub domain: Domain,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<NonZeroU16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migrate: Option<String>,
+}
+
+impl Config {
+    pub fn read(folder: &Path) -> Result<Self> {
+        let text = match fs::read_to_string(folder.join(FILE)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                bail!("There's no {FILE} here. Run goshen init to make one.")
+            }
+            Err(error) => return Err(error).context(format!("Can't read {FILE}")),
+        };
+        let config: Self =
+            toml::from_str(&text).with_context(|| format!("{FILE} has a mistake"))?;
+        config.check()?;
+        Ok(config)
+    }
+
+    pub fn new(name: Name, server: Server, domain: Domain, engines: &[Engine]) -> Result<Self> {
+        let versioned = |engine: Engine| {
+            engines.contains(&engine).then(|| Versioned {
+                version: Version(engine.newest_version().to_owned()),
+            })
+        };
+        let config = Self {
+            name,
+            server,
+            web: Web {
+                domain,
+                port: None,
+                migrate: None,
+            },
+            postgres: versioned(Engine::Postgres),
+            mysql: versioned(Engine::Mysql),
+            sqlite: engines.contains(&Engine::Sqlite).then_some(Sqlite {}),
+            redis: versioned(Engine::Redis),
+        };
+        config.check()?;
+        Ok(config)
+    }
+
+    fn check(&self) -> Result<()> {
+        let sql: Vec<_> = self
+            .databases()
+            .into_iter()
+            .filter(|database| database.engine.variable() == "DATABASE_URL")
+            .map(|database| database.engine.to_string())
+            .collect();
+        if sql.len() > 1 {
+            bail!(
+                "An app can have one of Postgres, MySQL and SQLite, but this one has {}.",
+                sql.join(" and ")
+            );
+        }
+        if let Some(mysql) = &self.mysql
+            && !mysql.version.as_str().contains('.')
+        {
+            bail!("MySQL needs a version with two numbers, such as \"9.7\".");
+        }
+        Ok(())
+    }
+
+    pub fn databases(&self) -> Vec<Database> {
+        let versioned = [
+            (Engine::Postgres, &self.postgres),
+            (Engine::Mysql, &self.mysql),
+            (Engine::Redis, &self.redis),
+        ];
+        let mut databases: Vec<_> = versioned
+            .into_iter()
+            .filter_map(|(engine, settings)| {
+                let version = settings.as_ref()?.version.to_string();
+                Some(Database { engine, version })
+            })
+            .collect();
+        if self.sqlite.is_some() {
+            databases.push(Database {
+                engine: Engine::Sqlite,
+                version: Engine::Sqlite.newest_version().to_owned(),
+            });
+        }
+        databases
+    }
+}
+
+macro_rules! checked_text {
+    ($type:ident, $is_valid:ident, $rule:literal) => {
+        #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(try_from = "String")]
+        pub struct $type(String);
+
+        impl $type {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl TryFrom<String> for $type {
+            type Error = String;
+
+            fn try_from(text: String) -> std::result::Result<Self, String> {
+                if $is_valid(&text) {
+                    Ok(Self(text))
+                } else {
+                    Err(format!("\"{text}\" won't work: {}", $rule))
+                }
+            }
+        }
+
+        impl FromStr for $type {
+            type Err = String;
+
+            fn from_str(text: &str) -> std::result::Result<Self, String> {
+                Self::try_from(text.to_owned())
+            }
+        }
+
+        impl fmt::Display for $type {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+checked_text!(
+    Name,
+    is_name,
+    "a name is up to 40 lowercase letters, numbers and dashes, starting with a letter"
+);
+checked_text!(
+    Domain,
+    is_domain,
+    "a domain looks like myapp.com, in lowercase, with no https:// or path"
+);
+checked_text!(
+    Server,
+    is_server,
+    "a server is an address SSH can reach, such as 203.0.113.10 or ubuntu@203.0.113.10"
+);
+
+checked_text!(
+    Version,
+    is_version,
+    "a version is numbers separated by dots, such as 19 or 9.7"
+);
+
+impl Server {
+    pub fn ssh_destination(&self) -> String {
+        if self.0.contains('@') {
+            self.0.clone()
+        } else {
+            format!("root@{}", self.0)
+        }
+    }
+}
+
+fn is_name(text: &str) -> bool {
+    text.len() <= 40
+        && text.starts_with(|first: char| first.is_ascii_lowercase())
+        && !text.ends_with('-')
+        && text.chars().all(is_label_character)
+}
+
+fn is_domain(text: &str) -> bool {
+    text.len() <= 253
+        && text.contains('.')
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(is_label_character)
+        })
+}
+
+fn is_version(text: &str) -> bool {
+    text.len() <= 20
+        && text.split('.').all(|part| {
+            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
+        })
+}
+
+fn is_label_character(character: char) -> bool {
+    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+}
+
+fn is_server(text: &str) -> bool {
+    let (user, host) = text.split_once('@').unwrap_or(("root", text));
+    [user, host].iter().all(|part| {
+        part.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
+            && part
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || ".-_".contains(character))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_safe_to_use_for_containers_and_files() {
+        for name in ["my-app", "a", "app2"] {
+            assert!(is_name(name), "{name}");
+        }
+        for name in ["", "My-App", "2app", "-app", "app-", "a/b", "a b", "../app"] {
+            assert!(!is_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn domains_have_no_scheme_path_or_port() {
+        for domain in ["myapp.com", "www.my-app.co.uk"] {
+            assert!(is_domain(domain), "{domain}");
+        }
+        for domain in [
+            "",
+            "localhost",
+            "https://myapp.com",
+            "myapp.com/blog",
+            "myapp.com:80",
+            "MyApp.com",
+            "myapp..com",
+            "*.myapp.com",
+        ] {
+            assert!(!is_domain(domain), "{domain}");
+        }
+    }
+
+    #[test]
+    fn servers_never_read_as_ssh_options() {
+        for server in ["203.0.113.10", "ubuntu@203.0.113.10", "my-server"] {
+            assert!(is_server(server), "{server}");
+        }
+        for server in ["", "-oProxyCommand=x", "root@-x", "a b", "a@b@c"] {
+            assert!(!is_server(server), "{server}");
+        }
+    }
+
+    #[test]
+    fn an_app_has_one_sql_database() {
+        let config = |engines: &[Engine]| {
+            Config::new(
+                "my-app".parse().unwrap(),
+                "203.0.113.10".parse().unwrap(),
+                "myapp.com".parse().unwrap(),
+                engines,
+            )
+        };
+        assert!(config(&[Engine::Postgres, Engine::Redis]).is_ok());
+        assert!(config(&[Engine::Sqlite, Engine::Redis]).is_ok());
+        assert!(config(&[Engine::Postgres, Engine::Sqlite]).is_err());
+        assert!(config(&[Engine::Mysql, Engine::Postgres]).is_err());
+    }
+
+    #[test]
+    fn a_server_without_a_user_is_reached_as_root() {
+        let destination = |text: &str| Server(text.into()).ssh_destination();
+        assert_eq!(destination("203.0.113.10"), "root@203.0.113.10");
+        assert_eq!(destination("ubuntu@203.0.113.10"), "ubuntu@203.0.113.10");
+    }
+}

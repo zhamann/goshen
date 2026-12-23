@@ -1,0 +1,165 @@
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use tempfile::TempDir;
+
+fn goshen(folder: &Path, arguments: &[&str], answers: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_goshen"))
+        .args(arguments)
+        .current_dir(folder)
+        .env("PATH", path_with_an_unreachable_server())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(answers.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn path_with_an_unreachable_server() -> String {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/unreachable");
+    format!("{}:{}", fixture.display(), std::env::var("PATH").unwrap())
+}
+
+fn assert_refused(output: &Output, reason: &str) {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(errors.contains(reason), "{errors}");
+}
+
+fn repo(files: &[(&str, &str)]) -> TempDir {
+    let folder = TempDir::new().unwrap();
+    let init = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&folder)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    for (name, text) in files {
+        fs::write(folder.path().join(name), text).unwrap();
+    }
+    folder
+}
+
+const SETTINGS: &str =
+    "name = \"my-app\"\nserver = \"203.0.113.10\"\n\n[web]\ndomain = \"myapp.com\"\n";
+
+#[test]
+fn init_asks_again_until_an_answer_works_and_writes_the_file() {
+    let folder = TempDir::new().unwrap();
+    let output = goshen(
+        folder.path(),
+        &["init"],
+        "My App\nmy-app\nhttps://myapp.com\nmyapp.com\n203.0.113.10\noracle\npostgres redis\n",
+    );
+    assert_refused(&output, "Can't reach root@203.0.113.10");
+    let written = fs::read_to_string(folder.path().join("goshen.toml")).unwrap();
+    assert_eq!(
+        written,
+        format!("{SETTINGS}\n[postgres]\nversion = \"19\"\n\n[redis]\nversion = \"8\"\n")
+    );
+}
+
+#[test]
+fn init_keeps_a_file_that_is_already_there() {
+    let folder = repo(&[("goshen.toml", SETTINGS)]);
+    goshen(
+        folder.path(),
+        &["init"],
+        "other
+other.com
+203.0.113.20
+",
+    );
+    let kept = fs::read_to_string(folder.path().join("goshen.toml")).unwrap();
+    assert_eq!(kept, SETTINGS);
+}
+
+#[test]
+fn init_takes_every_answer_as_a_flag() {
+    let folder = TempDir::new().unwrap();
+    let flags = [
+        "init",
+        "--name",
+        "my-app",
+        "--domain",
+        "myapp.com",
+        "--server",
+        "203.0.113.10",
+    ];
+    for _ in 0..2 {
+        assert_refused(
+            &goshen(folder.path(), &flags, ""),
+            "Can't reach root@203.0.113.10",
+        );
+        let written = fs::read_to_string(folder.path().join("goshen.toml")).unwrap();
+        assert_eq!(written, SETTINGS);
+    }
+    let other = goshen(folder.path(), &["init", "--name", "other"], "");
+    assert_refused(&other, "already here with other settings");
+}
+
+#[test]
+fn init_with_nobody_to_answer_names_the_missing_flag() {
+    let folder = TempDir::new().unwrap();
+    let output = goshen(folder.path(), &["init", "--name", "my-app"], "");
+    assert_refused(&output, "Pass --domain");
+    assert!(!folder.path().join("goshen.toml").exists());
+}
+
+#[test]
+fn deploy_without_a_file_points_to_init() {
+    let folder = TempDir::new().unwrap();
+    assert_refused(&goshen(folder.path(), &["deploy"], ""), "Run goshen init");
+}
+
+#[test]
+fn deploy_refuses_a_setting_it_does_not_know() {
+    let settings = format!("{SETTINGS}prot = 3000\n");
+    let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "unknown field `prot`",
+    );
+}
+
+#[test]
+fn deploy_refuses_secrets_git_does_not_ignore() {
+    let folder = repo(&[
+        ("goshen.toml", SETTINGS),
+        ("Dockerfile", ""),
+        (".env.production", "KEY=value"),
+    ]);
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "Add it to .gitignore",
+    );
+}
+
+#[test]
+fn deploy_needs_a_dockerfile() {
+    let folder = repo(&[("goshen.toml", SETTINGS)]);
+    assert_refused(&goshen(folder.path(), &["deploy"], ""), "no Dockerfile");
+}
+
+#[test]
+fn deploy_refuses_a_variable_that_goshen_sets() {
+    let folder = repo(&[
+        ("goshen.toml", &format!("{SETTINGS}\n[sqlite]\n")),
+        ("Dockerfile", ""),
+        (".gitignore", ".env*"),
+        (".env.production", "DATABASE_URL=file:mine.db"),
+    ]);
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        ".env.production sets DATABASE_URL",
+    );
+}

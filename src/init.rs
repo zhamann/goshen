@@ -1,0 +1,154 @@
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use clap::Args;
+
+use crate::config::{Config, Domain, FILE, Name, Server};
+use crate::database::{Engine, Engines};
+use crate::prompt::{ask, confirm};
+use crate::remote::Remote;
+use crate::server::{self, State};
+
+const SETUP: &str = include_str!("server/setup.sh");
+
+const SUPPORTED_SYSTEMS: [&str; 2] = ["ubuntu 24.04", "ubuntu 26.04"];
+
+#[derive(Args)]
+pub struct Answers {
+    /// The app's name on the server
+    #[arg(long)]
+    name: Option<Name>,
+    /// The domain to serve the app at, such as myapp.com
+    #[arg(long)]
+    domain: Option<Domain>,
+    /// Where to deploy, such as 203.0.113.10 or ubuntu@203.0.113.10
+    #[arg(long)]
+    server: Option<Server>,
+    /// A database the app needs: postgres, mysql, sqlite or redis. Repeat it for more than one
+    #[arg(long = "database", value_name = "DATABASE")]
+    databases: Vec<Engine>,
+    /// Set up the server without asking
+    #[arg(long)]
+    yes: bool,
+}
+
+pub fn run(folder: &Path, answers: Answers) -> Result<()> {
+    let agreed = answers.yes;
+    let config = if folder.join(FILE).exists() {
+        let config = Config::read(folder)?;
+        answers.check_against(&config)?;
+        config
+    } else {
+        let config = answers.complete(folder)?;
+        write(folder, &config)?;
+        config
+    };
+    let remote = Remote::new(&config.server);
+    println!("Connecting to {}", config.server);
+    let state = server::inspect(&remote, &config.name)?;
+    if state.has_proxy {
+        println!("{} is already set up.", config.server);
+    } else {
+        set_up(&config.server, &remote, &state, agreed)?;
+    }
+    println!("Run goshen deploy to put {} live.", config.name);
+    Ok(())
+}
+
+impl Answers {
+    fn check_against(&self, config: &Config) -> Result<()> {
+        let agrees = self.name.as_ref().is_none_or(|name| *name == config.name)
+            && self
+                .domain
+                .as_ref()
+                .is_none_or(|domain| *domain == config.web.domain)
+            && self
+                .server
+                .as_ref()
+                .is_none_or(|server| *server == config.server);
+        let engines: Vec<_> = config
+            .databases()
+            .iter()
+            .map(|database| database.engine)
+            .collect();
+        if !agrees || !self.databases.iter().all(|engine| engines.contains(engine)) {
+            bail!(
+                "{FILE} is already here with other settings. Edit it, then run goshen init with no settings."
+            );
+        }
+        Ok(())
+    }
+
+    fn complete(self, folder: &Path) -> Result<Config> {
+        let is_conversation = self.name.is_none() || self.domain.is_none() || self.server.is_none();
+        let name = match self.name {
+            Some(name) => name,
+            None => ask(
+                "App name",
+                suggested_name(folder).as_deref(),
+                "Pass --name.",
+            )?,
+        };
+        let domain = match self.domain {
+            Some(domain) => domain,
+            None => ask("Domain", None, "Pass --domain.")?,
+        };
+        let server = match self.server {
+            Some(server) => server,
+            None => ask("Server address", None, "Pass --server.")?,
+        };
+        let engines = if is_conversation && self.databases.is_empty() {
+            let Engines(engines) = ask(
+                "Databases (postgres, mysql, sqlite, redis)",
+                Some("none"),
+                "Pass --database for each one, with --name, --domain and --server.",
+            )?;
+            engines
+        } else {
+            self.databases
+        };
+        Config::new(name, server, domain, &engines)
+    }
+}
+
+fn write(folder: &Path, config: &Config) -> Result<()> {
+    let text = toml::to_string(config).context("Can't write the settings as TOML")?;
+    File::create_new(folder.join(FILE))
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .with_context(|| format!("Can't write {FILE}"))?;
+    println!("Wrote {FILE}");
+    Ok(())
+}
+
+fn suggested_name(folder: &Path) -> Option<String> {
+    let name = folder
+        .file_name()?
+        .to_str()?
+        .to_lowercase()
+        .replace([' ', '_', '.'], "-");
+    Name::try_from(name).ok().map(|name| name.to_string())
+}
+
+fn set_up(server: &Server, remote: &Remote, state: &State, agreed: bool) -> Result<()> {
+    if !SUPPORTED_SYSTEMS.contains(&state.system.as_str()) {
+        bail!(
+            "{server} runs {}. Goshen works with Ubuntu 24.04 and 26.04.",
+            state.system
+        );
+    }
+    if !state.web_listeners.is_empty() {
+        bail!(
+            "{server} already uses port 80 or 443 for {}. Goshen needs both, so use a fresh server.",
+            state.web_listeners.join(" and ")
+        );
+    }
+    let question = format!(
+        "Set up {server}? This installs Docker if it's missing and starts a web proxy on ports 80 and 443."
+    );
+    if !agreed && !confirm(&question, "Pass --yes once the server's owner agrees.")? {
+        bail!("The server wasn't changed. Run goshen init again when you're ready.");
+    }
+    remote.run(SETUP)
+}

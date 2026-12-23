@@ -1,0 +1,73 @@
+use anyhow::{Context, Result, anyhow};
+
+use crate::config::Name;
+use crate::database::Engine;
+use crate::remote::Remote;
+
+const INSPECT: &str = concat!(
+    include_str!("server/common.sh"),
+    include_str!("server/inspect.sh")
+);
+
+#[derive(Default)]
+pub struct State {
+    pub system: String,
+    pub has_proxy: bool,
+    pub web_listeners: Vec<String>,
+    pub app_domain: Option<String>,
+    pub used: Vec<Engine>,
+    pub running: Vec<(Engine, String)>,
+    pub volumes: Vec<Volume>,
+}
+
+pub struct Volume {
+    pub engine: Engine,
+    pub series: String,
+    pub size: String,
+}
+
+impl State {
+    pub fn is_current(&self, volume: &Volume) -> bool {
+        self.running
+            .iter()
+            .find(|(engine, _)| *engine == volume.engine)
+            .is_none_or(|(_, series)| *series == volume.series)
+    }
+}
+
+pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
+    let report = remote.read(INSPECT, &[app.as_str()])?;
+    let mut state = State::default();
+    for (key, value) in report.lines().filter_map(|line| line.split_once('=')) {
+        match key {
+            "system" => value.clone_into(&mut state.system),
+            "proxy" => state.has_proxy = true,
+            "listener" => state.web_listeners.push(value.to_owned()),
+            "domain" => state.app_domain = Some(value.to_owned()),
+            "uses" => state.used.push(engine(value)?),
+            "database" => {
+                let (name, series) = value.split_once(' ').context("Unexpected database")?;
+                state.running.push((engine(name)?, series.to_owned()));
+            }
+            "volume" => state.volumes.push(volume(value)?),
+            _ => {}
+        }
+    }
+    Ok(state)
+}
+
+fn volume(text: &str) -> Result<Volume> {
+    let words: Vec<_> = text.split(' ').collect();
+    let [name, series, size] = words[..] else {
+        return Err(anyhow!("The server described a volume as \"{text}\""));
+    };
+    Ok(Volume {
+        engine: engine(name)?,
+        series: series.to_owned(),
+        size: size.to_owned(),
+    })
+}
+
+fn engine(name: &str) -> Result<Engine> {
+    name.parse().map_err(|problem: String| anyhow!(problem))
+}

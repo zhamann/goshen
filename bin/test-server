@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ubuntu=${1:-24.04}
+
+cd "$(dirname "$0")/.."
+command -v docker > /dev/null || {
+  echo 'test-server: needs Docker, which runs the throwaway servers' >&2
+  exit 1
+}
+
+docker network inspect goshen-test > /dev/null 2>&1 || docker network create goshen-test > /dev/null
+docker start goshen-test-cache > /dev/null 2>&1 ||
+  docker run --detach --name goshen-test-cache --network goshen-test \
+    --env REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io \
+    --volume goshen-test-cache:/var/lib/registry registry:3 > /dev/null
+trap 'docker stop goshen-test-cache > /dev/null' EXIT
+
+docker build --quiet --build-arg "UBUNTU=$ubuntu" --tag goshen-test-server tests/server > /dev/null
+cargo test --locked --test server -- --ignored
