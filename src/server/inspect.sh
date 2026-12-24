@@ -7,10 +7,10 @@
 if command -v docker > /dev/null; then
   if [[ -n $(docker ps --quiet --filter 'name=^goshen-proxy$') ]]; then echo proxy=running; fi
 
-  routed=$(routed_container)
-  if [[ -n $routed ]]; then
-    echo "domain=$(label "$routed" domain)"
-    for engine in $(label "$routed" databases); do echo "uses=$engine"; done
+  mapfile -t live < <(live_containers)
+  if [[ ${#live[@]} -gt 0 ]]; then
+    echo "domain=$(label "${live[0]}" domain)"
+    for engine in $(label "${live[0]}" databases); do echo "uses=$engine"; done
   fi
   for database in $(containers database); do
     echo "database=$(label "$database" engine) $(label "$database" series)"

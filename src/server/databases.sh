@@ -19,6 +19,7 @@ start_database() {
 
   step "Starting $engine $version"
   docker pull --quiet "$image" > /dev/null || fail "Couldn't get $image. Check that this version exists."
+  create_password "$engine" "$series"
   create_volume "$engine" "$series"
   run_database "$engine" "$series" "$container" "$volume" "$image" \
     --detach --name "$container" --network "$network" --network-alias "$engine" --restart unless-stopped \
@@ -28,14 +29,17 @@ start_database() {
   wait_for_database "$engine" "$container"
 }
 
-create_volume() {
-  local engine=$1 series=$2 password=$root/apps/$name/$1-$2.password
+create_password() {
+  local password=$root/apps/$name/$1-$2.password
   install -d -m 700 "$root/apps/$name"
   if [[ ! -s $password ]]; then
     (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$password")
   fi
-  docker volume create --label "goshen.app=$name" --label "goshen.engine=$engine" \
-    --label "goshen.series=$series" "$(volume_of "$engine" "$series")" > /dev/null
+}
+
+create_volume() {
+  docker volume create --label "goshen.app=$name" --label "goshen.engine=$1" \
+    --label "goshen.series=$2" "$(volume_of "$1" "$2")" > /dev/null
 }
 
 run_database() (
@@ -105,13 +109,15 @@ connect_database() {
     sqlite)
       arguments+=(--env DATABASE_URL=file:/data/app.db --volume "$(volume_of "$engine" "$series"):/data")
       ;;
+    storage) arguments+=(--volume "$(volume_of "$engine" "$series"):$storage") ;;
   esac
 }
 
-prepare_sqlite() {
-  local series=$1
-  create_volume sqlite "$series"
-  chmod 777 "$(docker volume inspect --format '{{.Mountpoint}}' "$(volume_of sqlite "$series")")"
+prepare_folder() {
+  local folder
+  create_volume "$1" "$2"
+  folder=$(docker volume inspect --format '{{.Mountpoint}}' "$(volume_of "$1" "$2")")
+  if [[ -z $(ls -A "$folder") ]]; then chmod 777 "$folder"; fi
 }
 
 delete_data() {

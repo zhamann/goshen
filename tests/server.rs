@@ -434,7 +434,7 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
 
     let release = |domain: &str, port: &str, databases: &str, removals: &str| {
         format!(
-            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f\x1f"
+            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f\x1f\x1f\x1f"
         )
     };
     let shop_domain = "shop.goshen.internal";
@@ -449,6 +449,10 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         release(shop_domain, "", "evil/image 1 1", ""),
         release(shop_domain, "", "", "postgres 19 delete"),
         release(shop_domain, "", "", "").replace("Dockerfile\x1f", "Dockerfile\x1f--privileged"),
+        release(shop_domain, "", "", "").replace("Dockerfile\x1f\x1f", "Dockerfile\x1f\x1f/a:/b"),
+        release(shop_domain, "", "", "")
+            .replace("Dockerfile\x1f\x1f\x1f", "Dockerfile\x1f\x1f\x1f../blog id"),
+        release("", "", "", ""),
     ] {
         let answer = server.send_with_deploy_key(&request, &[]);
         assert_refused(&answer, "This key can only deploy shop");
@@ -530,6 +534,116 @@ fn an_app_can_share_its_repo_and_build_from_all_of_it() {
         server.visit("shop.goshen.internal"),
         "hi there, $you two|kept"
     );
+}
+
+const WORKERS: &str = "FROM busybox:1.38.0-musl
+COPY version /version
+RUN mkdir /files && chown nobody /files
+USER nobody
+HEALTHCHECK --interval=1s --retries=1 CMD false
+CMD mkdir -p /tmp/www && cp /version /tmp/www/index.html && ln -s /files /tmp/www/files && exec httpd -f -p \"$PORT\" -h /tmp/www
+";
+const JOB: &str = "echo $(cat /version) started >> /files/log && sh -c 'trap \"sleep 1; echo $(cat /version) finished >> /files/log; exit\" TERM; while :; do sleep 0.2; done' && true";
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn workers_and_storage_go_live_with_the_website() {
+    let server = Server::start();
+    let shop = App::new("shop", "shop.goshen.internal");
+    let set = |storage: &str, job: &str| {
+        shop.write(
+            "goshen.toml",
+            &format!("name = \"shop\"\nserver = \"admin@server\"\n\n[web]\ndomain = \"shop.goshen.internal\"\n{storage}\n\n[workers]\njob = '''{job}'''\n"),
+        );
+    };
+    let log = || server.request("shop.goshen.internal", "/files/log", &["--fail"]);
+    let running = || {
+        server.shell("docker ps --filter label=goshen.app=shop --format '{{.Label \"goshen.role\"}} {{.Status}}' | sort")
+    };
+    let stored = "storage = \"/files\"";
+    shop.write("Dockerfile", WORKERS);
+    set(stored, JOB);
+    assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(server.visit("shop.goshen.internal"), "one");
+    assert_eq!(log(), "one started");
+    let status = running();
+    assert_eq!(status.lines().count(), 2, "{status}");
+    assert!(
+        status
+            .lines()
+            .any(|line| line.starts_with("worker Up") && !line.contains("health")),
+        "{status}"
+    );
+
+    shop.write("version", "two");
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(server.visit("shop.goshen.internal"), "two");
+    assert_eq!(log(), "one started\none finished\ntwo started");
+    assert_eq!(running().lines().count(), 2);
+
+    shop.write("version", "three");
+    set(stored, "echo no queue; exit 1");
+    let crash = server.deploy(&shop, "");
+    assert_refused(&crash, "The job worker stopped right after it started");
+    assert_refused(&crash, "no queue");
+    assert_eq!(server.visit("shop.goshen.internal"), "two");
+    assert_eq!(running().lines().count(), 2);
+
+    let guide = guide_commands_for("shop", "## Back up");
+    server.shell(&guide[1]);
+    assert!(
+        server
+            .shell("tar --list --file /root/shop-storage.tar.gz")
+            .contains("./log")
+    );
+    assert_eq!(running().lines().count(), 2);
+
+    set("", JOB);
+    assert_refused(&server.deploy(&shop, ""), "Pass --keep-data");
+    let kept = server.goshen(&["deploy", "--keep-data"], &shop, "");
+    assert_succeeded(&kept);
+    assert!(everything(&kept).contains("docker volume rm goshen-shop-storage-1"));
+    set(stored, JOB);
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert!(log().starts_with("one started\none finished\ntwo started"));
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn an_app_can_be_workers_alone_or_a_published_image() {
+    let server = Server::start();
+    let bot = App::new("bot", "bot.goshen.internal");
+    let workers = "name = \"bot\"\nserver = \"admin@server\"\n\n[workers]\nchat = \"echo $(cat /version) && sleep 1000\"\n";
+    let logs = || {
+        server.shell("docker logs $(docker ps --quiet --filter label=goshen.app=bot --filter label=goshen.role=worker)")
+    };
+    bot.write("goshen.toml", workers);
+    assert_succeeded(&server.goshen(&["init", "--yes"], &bot, ""));
+    assert_succeeded(&server.deploy(&bot, ""));
+    assert_eq!(logs(), "one");
+    bot.write("version", "two");
+    assert_succeeded(&server.goshen(&["connect", "github"], &bot, ""));
+    assert_succeeded(&server.deploy_from_github(&bot));
+    assert_eq!(logs(), "two");
+
+    let page = App::new("page", "page.goshen.internal");
+    fs::remove_dir_all(page.folder.join(".git")).unwrap();
+    fs::remove_file(page.folder.join("Dockerfile")).unwrap();
+    let settings = fs::read_to_string(page.folder.join("goshen.toml")).unwrap();
+    page.write(
+        "goshen.toml",
+        &format!("{settings}image = \"caddy:2.11.9-alpine\"\nport = 80\n"),
+    );
+    assert_succeeded(&server.deploy(&page, ""));
+    assert!(server.visit("page.goshen.internal").contains("Caddy"));
+    assert_eq!(logs(), "two");
+
+    let website = App::new("bot", "bot.goshen.internal");
+    assert_refused(&server.deploy(&website, "n\n"), "with no website");
+    assert_succeeded(&server.deploy(&website, "y\n"));
+    assert_eq!(server.visit("bot.goshen.internal"), "one|");
+    assert_refused(&server.deploy(&bot, "n\n"), "take its website down");
 }
 
 fn trapped_archive(trap: &str) -> Vec<u8> {
@@ -647,6 +761,13 @@ fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
         "goshen-counter-sqlite-3"
     );
 
+    let backup = backups[0].lines().find(|line| line.contains("sqlite"));
+    assert!(
+        server
+            .shell(backup.unwrap())
+            .contains("INSERT INTO starts VALUES(1)")
+    );
+
     let restarted = "2";
     app.write("Dockerfile", "FROM alpine:3.25\nCMD exit 1\n");
     app.set("", "[sqlite]\n");
@@ -659,7 +780,11 @@ fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
 }
 
 fn guide_commands(heading: &str) -> Vec<String> {
-    let guide = include_str!("../docs/databases.md").replace("my-app", "counter");
+    guide_commands_for("counter", heading)
+}
+
+fn guide_commands_for(app: &str, heading: &str) -> Vec<String> {
+    let guide = include_str!("../docs/databases.md").replace("my-app", app);
     let (_, section) = guide.split_once(heading).unwrap();
     section
         .split("```bash\n")

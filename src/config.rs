@@ -13,12 +13,17 @@ use crate::database::{Database, Engine};
 
 pub const FILE: &str = "goshen.toml";
 
+const SQLITE_FOLDER: &str = "/data";
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub name: Name,
     pub server: Server,
-    pub web: Web,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<Web>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workers: BTreeMap<Name, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postgres: Option<Versioned>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +51,10 @@ pub struct Web {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<Domain>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<Storage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<NonZeroU16>,
@@ -58,6 +67,26 @@ pub struct Web {
 impl Web {
     pub fn domains(&self) -> impl Iterator<Item = &Domain> {
         std::iter::once(&self.domain).chain(&self.redirects)
+    }
+
+    fn check(&self) -> Result<()> {
+        let domains: Vec<_> = self.domains().collect();
+        if let Some(repeated) = domains
+            .iter()
+            .enumerate()
+            .find_map(|(index, domain)| domains[..index].contains(domain).then_some(domain))
+        {
+            bail!("{repeated} is listed twice under [web].");
+        }
+        if let Some((name, _)) = self.build.iter().find(|(_, value)| value.contains('\n')) {
+            bail!("{name} under [web.build] has to fit on one line.");
+        }
+        if self.image.is_some() && (self.context.is_some() || !self.build.is_empty()) {
+            bail!(
+                "With image under [web], Goshen builds nothing. Remove context and [web.build], or remove image to build the app."
+            );
+        }
+        Ok(())
     }
 }
 
@@ -85,14 +114,17 @@ impl Config {
         let config = Self {
             name,
             server,
-            web: Web {
+            web: Some(Web {
                 domain,
                 redirects: Vec::new(),
+                image: None,
+                storage: None,
                 context: None,
                 port: None,
                 migrate: None,
                 build: BTreeMap::new(),
-            },
+            }),
+            workers: BTreeMap::new(),
             postgres: versioned(Engine::Postgres),
             mysql: versioned(Engine::Mysql),
             sqlite: engines.contains(&Engine::Sqlite).then_some(Sqlite {}),
@@ -103,26 +135,30 @@ impl Config {
     }
 
     fn check(&self) -> Result<()> {
-        let domains: Vec<_> = self.web.domains().collect();
-        if let Some(repeated) = domains
-            .iter()
-            .enumerate()
-            .find_map(|(index, domain)| domains[..index].contains(domain).then_some(domain))
-        {
-            bail!("{repeated} is listed twice under [web].");
+        match &self.web {
+            Some(web) => web.check()?,
+            None if self.workers.is_empty() => {
+                bail!(
+                    "{FILE} has nothing to run. Add a [web] section, a [workers] section or both."
+                )
+            }
+            None => {}
         }
-        if let Some((name, _)) = self
-            .web
-            .build
-            .iter()
-            .find(|(_, value)| value.contains('\n'))
+        for (name, command) in &self.workers {
+            if command.trim().is_empty() || command.contains('\n') {
+                bail!("{name} under [workers] needs a command that fits on one line.");
+            }
+        }
+        if self.sqlite.is_some()
+            && let Some(storage) = self.storage()
+            && storage.as_str() == SQLITE_FOLDER
         {
-            bail!("{name} under [web.build] has to fit on one line.");
+            bail!("[sqlite] already keeps {SQLITE_FOLDER}, so remove storage under [web].");
         }
         let sql: Vec<_> = self
             .databases()
             .into_iter()
-            .filter(|database| database.engine.variable() == "DATABASE_URL")
+            .filter(|database| database.engine.variable() == Some("DATABASE_URL"))
             .map(|database| database.engine.to_string())
             .collect();
         if sql.len() > 1 {
@@ -158,7 +194,25 @@ impl Config {
                 version: Engine::Sqlite.newest_version().to_owned(),
             });
         }
+        if self.storage().is_some() {
+            databases.push(Database {
+                engine: Engine::Storage,
+                version: Engine::Storage.newest_version().to_owned(),
+            });
+        }
         databases
+    }
+
+    pub fn domain(&self) -> Option<&Domain> {
+        self.web.as_ref().map(|web| &web.domain)
+    }
+
+    pub fn context(&self) -> Option<&Path> {
+        self.web.as_ref()?.context.as_deref()
+    }
+
+    pub fn storage(&self) -> Option<&Storage> {
+        self.web.as_ref()?.storage.as_ref()
     }
 }
 
@@ -219,6 +273,18 @@ checked_text!(
 );
 
 checked_text!(
+    Image,
+    is_image,
+    "an image looks like nginx:1.31 or ghcr.io/owner/app:2"
+);
+
+checked_text!(
+    Storage,
+    is_storage,
+    "storage is a folder's full path in the container, such as /app/uploads"
+);
+
+checked_text!(
     Version,
     is_version,
     "a version is numbers separated by dots, such as 19 or 9.7"
@@ -257,6 +323,24 @@ fn is_domain(text: &str) -> bool {
                 && !label.ends_with('-')
                 && label.chars().all(is_label_character)
         })
+}
+
+fn is_image(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._/:@-".contains(character))
+}
+
+fn is_storage(text: &str) -> bool {
+    text.strip_prefix('/').is_some_and(|path| {
+        path.split('/').all(|part| {
+            !["", ".", ".."].contains(&part)
+                && part
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character))
+        })
+    })
 }
 
 fn is_version(text: &str) -> bool {
@@ -327,6 +411,32 @@ mod tests {
         }
         for server in ["", "-oProxyCommand=x", "root@-x", "a b", "a@b@c"] {
             assert!(!is_server(server), "{server}");
+        }
+    }
+
+    #[test]
+    fn images_never_add_to_the_dockerfile() {
+        for image in ["nginx", "nginx:1.31", "ghcr.io/owner/app@sha256:0a1b"] {
+            assert!(is_image(image), "{image}");
+        }
+        for image in [
+            "",
+            "nginx AS web",
+            "nginx\nRUN id",
+            "--platform=x",
+            "$IMAGE",
+        ] {
+            assert!(!is_image(image), "{image}");
+        }
+    }
+
+    #[test]
+    fn storage_is_one_folder_and_never_all_of_the_container() {
+        for path in ["/data", "/home/node/.n8n"] {
+            assert!(is_storage(path), "{path}");
+        }
+        for path in ["", "/", "data", "/data/", "/a/../..", "/data:ro", "/a b"] {
+            assert!(!is_storage(path), "{path}");
         }
     }
 

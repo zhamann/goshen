@@ -6,40 +6,44 @@ removals=$6
 redirects=$7
 dockerfile=$8
 build=$9
+storage=${10}
+workers=${11}
 
 network=goshen-$name
 release=$(date -u +%Y%m%d%H%M%S)
 image=goshen/$name:$release
 container=goshen-$name-$release
 work=''
-paused=''
+paused=()
 
 step() { printf '==> %s\n' "$*"; }
 
 fail() {
   printf '\n%s\n' "$*" >&2
-  if [[ -n $(routed_container) ]]; then echo "$name's live version stays as it was." >&2; fi
+  if [[ -n $(live_release) ]]; then echo "$name's live version stays as it was." >&2; fi
   exit 1
 }
 
-remove_unrouted() {
-  local routed candidate tag
-  routed=$(routed_container)
+remove_leftovers() {
+  local live candidate tag leftovers=()
+  live=$(live_release)
   while read -r candidate; do
-    [[ $candidate != "$routed" ]] || continue
-    docker stop "$candidate" > /dev/null
-    docker rm "$candidate" > /dev/null
-  done < <(containers web)
+    is_part_of "$candidate" "$live" || leftovers+=("$candidate")
+  done < <(released_containers)
+  if [[ ${#leftovers[@]} -gt 0 ]]; then
+    docker stop "${leftovers[@]}" > /dev/null
+    docker rm "${leftovers[@]}" > /dev/null
+  fi
   while read -r tag; do
-    [[ goshen-$name-$tag != "$routed" ]] || continue
+    [[ $tag != "$live" ]] || continue
     docker image rm "goshen/$name:$tag" > /dev/null
   done < <(docker image ls --filter "reference=goshen/$name" --format '{{.Tag}}')
 }
 
 clean_up() {
   [[ -z $work ]] || rm -rf "$work"
-  remove_unrouted
-  if [[ -n $paused && $paused == "$(routed_container)" ]]; then docker start "$paused" > /dev/null; fi
+  remove_leftovers
+  if [[ ${#paused[@]} -gt 0 && $previous == "$(live_release)" ]]; then docker start "${paused[@]}" > /dev/null; fi
 }
 
 wants() { grep -q "^$1 " <<< "$databases"; }
@@ -53,11 +57,12 @@ flock --nonblock 9 || {
   }
 }
 trap clean_up EXIT
-remove_unrouted
+remove_leftovers
 
-previous=$(routed_container)
-if [[ -n $previous ]]; then
-  for engine in $(label "$previous" databases); do
+previous=$(live_release)
+mapfile -t live < <(live_containers)
+if [[ ${#live[@]} -gt 0 ]]; then
+  for engine in $(label "${live[0]}" databases); do
     wants "$engine" || grep -q "^$engine " <<< "$removals" ||
       fail "$name now uses $engine, which this deploy would remove. Run goshen deploy again to decide what happens to its data."
   done
@@ -97,7 +102,7 @@ while IFS= read -r setting; do
 done <<< "$build"
 docker build --progress plain "${build_arguments[@]}" --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
 
-if [[ -z $port ]]; then
+if [[ -n $domain && -z $port ]]; then
   mapfile -t exposed < <(docker image inspect --format '{{json .Config}}' "$image" |
     grep -o '"ExposedPorts":{[^}]*}' | grep -oE '[0-9]+/tcp' | cut -d/ -f1)
   case ${#exposed[@]} in
@@ -115,11 +120,11 @@ docker network inspect "$network" > /dev/null 2>&1 ||
 while read -r engine version series <&3; do
   case $engine in
     '') ;;
-    sqlite)
-      prepare_sqlite "$series"
-      if [[ -n $previous ]]; then
-        paused=$previous
-        docker stop "$previous" > /dev/null
+    sqlite | storage)
+      prepare_folder "$engine" "$series"
+      if [[ ${#live[@]} -gt 0 && ${#paused[@]} == 0 ]]; then
+        paused=("${live[@]}")
+        docker stop "${paused[@]}" > /dev/null
       fi
       ;;
     *) start_database "$engine" "$version" "$series" ;;
@@ -138,8 +143,64 @@ run_app() (
   while read -r engine _ series; do
     [[ -z $engine ]] || connect_database "$engine" "$series"
   done <<< "$databases"
-  "$docker" run --network "$network" --security-opt no-new-privileges "${arguments[@]}" --env "PORT=$port" "$@"
+  [[ -z $port ]] || arguments+=(--env "PORT=$port")
+  "$docker" run --network "$network" --security-opt no-new-privileges "${arguments[@]}" "$@"
 )
+
+engines=$(cut -d' ' -f1 <<< "$databases" | paste -sd' ')
+start() {
+  local container=$1 role=$2
+  shift 2
+  run_app --detach --init --name "$container" --restart unless-stopped \
+    --label "goshen.app=$name" --label "goshen.role=$role" --label "goshen.domain=$domain" \
+    --label "goshen.databases=$engines" \
+    --log-opt max-size=10m --log-opt max-file=3 "$@" > /dev/null
+}
+
+has_stopped() {
+  local running restarts
+  read -r running restarts < <(docker inspect --format '{{.State.Running}} {{.RestartCount}}' "$1")
+  [[ $running != true || $restarts != 0 ]]
+}
+
+fail_with_output() {
+  echo "==> The app's last output"
+  docker logs --tail 30 "$1" 2>&1
+  fail "$2"
+}
+
+start_website() {
+  local address status='' deadline=$((SECONDS + 60))
+  start "$container" web "$image" || fail "$name couldn't start."
+  address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
+  while true; do
+    if has_stopped "$container"; then fail_with_output "$container" "$name stopped right after it started."; fi
+    status=$(curl --silent --output /dev/null --max-time 5 --write-out '%{http_code}' \
+      --header "Host: $domain" "http://$address:$port/") || status=000
+    if [[ $status != 000 && $status -lt 500 ]]; then return; fi
+    if ((SECONDS >= deadline)); then
+      [[ $status == 000 ]] ||
+        fail_with_output "$container" "$name kept answering with an error ($status)."
+      fail_with_output "$container" "Nothing answered on port $port. The app needs to listen on 0.0.0.0, on the port in PORT. If it uses its own port, set port under [web] in goshen.toml."
+    fi
+    sleep 1
+  done
+}
+
+start_workers() {
+  local worker command
+  while read -r worker command <&3; do
+    start "$container-$worker" worker --no-healthcheck --env TINI_KILL_PROCESS_GROUP=1 \
+      --entrypoint sh "$image" -c "trap : TERM; $command" ||
+      fail "The $worker worker couldn't start."
+  done 3<<< "$workers"
+  sleep 5
+  while read -r worker _ <&3; do
+    if has_stopped "$container-$worker"; then
+      fail_with_output "$container-$worker" "The $worker worker stopped right after it started."
+    fi
+  done 3<<< "$workers"
+}
 
 if [[ -n $migrate ]]; then
   step 'Migrating'
@@ -147,42 +208,16 @@ if [[ -n $migrate ]]; then
 fi
 
 step 'Starting'
-engines=$(cut -d' ' -f1 <<< "$databases" | paste -sd' ')
-run_app --detach --init --name "$container" --restart unless-stopped \
-  --label "goshen.app=$name" --label goshen.role=web --label "goshen.domain=$domain" \
-  --label "goshen.databases=$engines" \
-  --log-opt max-size=10m --log-opt max-file=3 "$image" > /dev/null || fail "$name couldn't start."
-
-deadline=$((SECONDS + 60))
-while true; do
-  read -r running restarts address < <(docker inspect --format \
-    '{{.State.Running}} {{.RestartCount}} {{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
-  problem=''
-  if [[ $running != true || $restarts != 0 ]]; then
-    problem="$name stopped right after it started."
-  else
-    status=$(curl --silent --output /dev/null --max-time 5 --write-out '%{http_code}' \
-      --header "Host: $domain" "http://$address:$port/") || status=000
-    if [[ $status != 000 && $status -lt 500 ]]; then break; fi
-    if ((SECONDS >= deadline)); then
-      if [[ $status == 000 ]]; then
-        problem="Nothing answered on port $port. The app needs to listen on 0.0.0.0, on the port in PORT. If it uses its own port, set port under [web] in goshen.toml."
-      else
-        problem="$name kept answering with an error ($status)."
-      fi
-    fi
-  fi
-  if [[ -n $problem ]]; then
-    echo "==> The app's last output"
-    docker logs --tail 30 "$container" 2>&1
-    fail "$problem"
-  fi
-  sleep 1
-done
+if [[ -n $domain ]]; then start_website; fi
+if [[ -n $workers ]]; then start_workers; fi
 
 step 'Going live'
 [[ ! -f $site ]] || cp "$site" "$work/previous"
-printf '%s {\n\treverse_proxy %s:%s\n}\n' "$domain" "$container" "$port" > "$work/site"
+if [[ -n $domain ]]; then
+  printf '%s {\n\treverse_proxy %s:%s\n}\n' "$domain" "$container" "$port" > "$work/site"
+else
+  echo "# $container has no website" > "$work/site"
+fi
 for host in $redirects; do
   printf '%s {\n\tredir https://%s{uri} permanent\n}\n' "$host" "$domain"
 done >> "$work/site"
@@ -196,7 +231,7 @@ if [[ $variables != "$kept_variables" ]]; then
   install -d -m 700 "$root/apps/$name"
   install -m 600 "$variables" "$kept_variables"
 fi
-remove_unrouted
+remove_leftovers
 for database in $(containers database); do
   wants "$(label "$database" engine)" || {
     docker stop "$database" > /dev/null

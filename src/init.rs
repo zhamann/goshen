@@ -63,7 +63,7 @@ impl Answers {
             && self
                 .domain
                 .as_ref()
-                .is_none_or(|domain| *domain == config.web.domain)
+                .is_none_or(|domain| Some(domain) == config.domain())
             && self
                 .server
                 .as_ref()

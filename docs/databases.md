@@ -1,4 +1,4 @@
-# Managing databases
+# Managing databases and storage
 
 In the commands below, replace `my-app` with your app's `name`. Run them on the server as root.
 
@@ -9,11 +9,21 @@ Each command prints a copy of the database. Save it somewhere other than the ser
 ```bash
 docker exec goshen-my-app-postgres pg_dump --username app app
 docker exec goshen-my-app-mysql sh -c 'mysqldump --user=root --password="$MYSQL_ROOT_PASSWORD" --single-transaction app'
+docker run --rm --volume goshen-my-app-sqlite-3:/data alpine:3.25 sh -c 'apk add --quiet sqlite && sqlite3 /data/app.db .dump'
+```
+
+If your app has `storage`, this saves the folder to `/root/my-app-storage.tar.gz`. The app is offline while it runs, so nothing changes partway through.
+
+```bash
+app=$(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.domain)
+docker stop $app
+docker run --rm --volume goshen-my-app-storage-1:/storage:ro alpine:3.25 tar -cz -C /storage . > /root/my-app-storage.tar.gz
+docker start $app
 ```
 
 ## Remove a database
 
-Delete its section from `goshen.toml` and run `goshen deploy`. Goshen asks whether to keep the data or delete it. If you keep it, putting the section back reconnects it.
+Delete its section from `goshen.toml`, or the `storage` line, and run `goshen deploy`. Goshen asks whether to keep the data or delete it. If you keep it, putting the section back reconnects it.
 
 In a script, use `goshen deploy --keep-data`. Deleting data always takes a person's confirmation.
 
@@ -28,7 +38,7 @@ A new major version can't read the old one's data, so Goshen stops the deploy an
 1. Stop the app, save its data and remove the old Postgres container. The old data stays on the server.
 
    ```bash
-   docker stop $(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.role=web) &&
+   docker stop $(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.domain) &&
      docker exec goshen-my-app-postgres pg_dump --username app --clean --if-exists app > /root/my-app.sql &&
      docker stop goshen-my-app-postgres &&
      docker rm goshen-my-app-postgres
@@ -40,7 +50,7 @@ A new major version can't read the old one's data, so Goshen stops the deploy an
 
    ```bash
    docker exec --interactive goshen-my-app-postgres psql --username app --quiet --set ON_ERROR_STOP=1 app < /root/my-app.sql &&
-     docker restart $(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.role=web)
+     docker restart $(docker ps --quiet --filter label=goshen.app=my-app --filter label=goshen.domain)
    ```
 
 To go back to the old version, remove the new Postgres container, put the old `version` back and deploy:

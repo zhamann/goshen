@@ -71,6 +71,36 @@ Every question `init` asks has a flag, so an agent can run it too. `--yes` lets 
 goshen init --name my-app --domain myapp.com --server 203.0.113.10 --database postgres --yes
 ```
 
+### Run workers
+
+A worker runs in the background beside your website, for jobs such as sending email. Give each one a name and a command:
+
+```toml
+[workers]
+emails = "npm run worker:emails"
+reports = "npm run worker:reports"
+```
+
+Workers run the same build as the website, with the same variables, databases and storage, and go live with it. If one stops right after it starts, the old version stays up. When a deploy replaces a worker, it's sent `SIGTERM` and has 10 seconds to finish. The old and new workers overlap for a few seconds, unless the app uses SQLite or storage.
+
+An app with only workers, such as a chat bot, can leave out `[web]`.
+
+### Run a published image
+
+To run software someone else publishes, name its image. You don't need a Dockerfile or a Git repo:
+
+```toml
+name = "uptime"
+server = "203.0.113.10"
+
+[web]
+domain = "uptime.myapp.com"
+image = "louislam/uptime-kuma:2"
+storage = "/app/data"
+```
+
+To update it, change the version and deploy again. Goshen runs one image per app, so software that needs several, such as PostHog, won't fit.
+
 ## Settings
 
 | Setting | What it does |
@@ -79,10 +109,13 @@ goshen init --name my-app --domain myapp.com --server 203.0.113.10 --database po
 | `server` | The server's address, such as `203.0.113.10` or `ubuntu@203.0.113.10`. A host from your SSH config works too. |
 | `web.domain` | The app's domain. |
 | `web.redirects` | Other domains that should redirect to it, such as `["www.myapp.com"]`. |
+| `web.image` | A published image to run, instead of building the app. |
+| `web.storage` | A folder in the container that keeps its files between deploys, such as `"/app/uploads"`. |
 | `web.context` | The folder to build from, when the app needs files from outside its own, such as `"../.."`. |
 | `web.port` | The port your app listens on. The default is the one your Dockerfile exposes, or 3000. |
 | `web.migrate` | A command to run before each new version goes live, such as a database migration. If it fails, the old version stays up. |
 | `web.build` | Values the Dockerfile takes as `ARG`s. |
+| `workers` | The name and command of each worker. |
 
 Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment variable.
 
@@ -112,9 +145,13 @@ Add a section to `goshen.toml`, and the next deploy starts the database and give
 
 You can use one SQL database per app, with or without Redis. Apps that use SQLite go offline for a few seconds during a deploy, so that two versions never write to the file at once.
 
-**Goshen doesn't back up your data.** [Managing databases](docs/databases.md) has the backup commands, and covers removing a database or changing its version.
+## Storage
 
-Files your app saves anywhere else are lost on the next deploy, so keep uploads in a storage service, or in `/data` if you use SQLite.
+Files your app saves are lost on the next deploy, unless they're in the folder that `web.storage` names, or in `/data` if you use SQLite. Like apps that use SQLite, an app with storage goes offline for a few seconds during a deploy. To avoid that, keep uploads in a service such as Amazon S3 or Cloudflare R2.
+
+## Backups
+
+**Goshen doesn't back up your databases or storage.** [Managing databases and storage](docs/databases.md) has the backup commands, and covers removing a database or changing its version.
 
 ## License
 

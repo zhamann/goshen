@@ -7,10 +7,18 @@ pub enum Engine {
     Mysql,
     Sqlite,
     Redis,
+    Storage,
 }
 
 impl Engine {
-    const ALL: [Self; 4] = [Self::Postgres, Self::Mysql, Self::Sqlite, Self::Redis];
+    const DATABASES: [Self; 4] = [Self::Postgres, Self::Mysql, Self::Sqlite, Self::Redis];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::DATABASES
+            .into_iter()
+            .chain([Self::Storage])
+            .find(|engine| engine.key() == key)
+    }
 
     pub fn key(self) -> &'static str {
         match self {
@@ -18,6 +26,7 @@ impl Engine {
             Self::Mysql => "mysql",
             Self::Sqlite => "sqlite",
             Self::Redis => "redis",
+            Self::Storage => "storage",
         }
     }
 
@@ -27,13 +36,15 @@ impl Engine {
             Self::Mysql => "9.7",
             Self::Sqlite => "3",
             Self::Redis => "8",
+            Self::Storage => "1",
         }
     }
 
-    pub fn variable(self) -> &'static str {
+    pub fn variable(self) -> Option<&'static str> {
         match self {
-            Self::Postgres | Self::Mysql | Self::Sqlite => "DATABASE_URL",
-            Self::Redis => "REDIS_URL",
+            Self::Postgres | Self::Mysql | Self::Sqlite => Some("DATABASE_URL"),
+            Self::Redis => Some("REDIS_URL"),
+            Self::Storage => None,
         }
     }
 }
@@ -45,6 +56,7 @@ impl fmt::Display for Engine {
             Self::Mysql => "MySQL",
             Self::Sqlite => "SQLite",
             Self::Redis => "Redis",
+            Self::Storage => "storage",
         })
     }
 }
@@ -53,7 +65,7 @@ impl FromStr for Engine {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        Self::ALL
+        Self::DATABASES
             .into_iter()
             .find(|engine| engine.key() == text)
             .ok_or_else(|| {
@@ -72,7 +84,7 @@ impl Database {
     pub fn series(&self) -> String {
         let numbers = match self.engine {
             Engine::Mysql => 2,
-            Engine::Postgres | Engine::Sqlite | Engine::Redis => 1,
+            Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Storage => 1,
         };
         let parts: Vec<_> = self.version.split('.').take(numbers).collect();
         parts.join(".")

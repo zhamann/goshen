@@ -4,13 +4,13 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use clap::Args;
 
-use crate::config::{Config, Domain};
+use crate::config::{Config, Domain, Storage, Web};
 use crate::database::Database;
 use crate::deploy_key::{self, DeployKey};
 use crate::prompt::confirm;
 use crate::remote::{Remote, addresses_of};
 use crate::removal;
-use crate::server::{self, State, Volume};
+use crate::server::{self, LiveApp, State};
 use crate::source::{SECRETS, Source};
 
 pub const RELEASE: &str = concat!(
@@ -28,7 +28,7 @@ pub struct Options {
 
 pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let config = Config::read(folder)?;
-    let source = Source::read(folder, config.web.context.as_deref())?;
+    let source = Source::read(folder, &config)?;
     let databases = config.databases();
     check_variables(&source, &databases)?;
     let remote = match DeployKey::from_environment(&config)? {
@@ -44,25 +44,15 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     if !state.has_proxy {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
     }
-    if let Some(current) = &state.app_domain
-        && current != config.web.domain.as_str()
-        && !confirm(
-            &format!(
-                "{} is already on this server at {current}. Replace it and move it to {}?",
-                config.name, config.web.domain
-            ),
-            "Run goshen deploy in a terminal to decide.",
-        )?
-    {
-        bail!("Nothing was changed. If this is a different app, give it another name.");
+    if let Some(app) = &state.app {
+        confirm_move(&config, app)?;
     }
-
     check_versions(&config, &databases, &state)?;
     let removals = removal::decide(&config, &state, options.keep_data)?;
 
-    let port = config
-        .web
-        .port
+    let web = config.web.as_ref();
+    let port = web
+        .and_then(|web| web.port)
         .map_or(String::new(), |port| port.to_string());
     let wanted: Vec<_> = databases
         .iter()
@@ -86,28 +76,42 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             )
         })
         .collect();
-    let redirects: Vec<_> = config.web.redirects.iter().map(Domain::as_str).collect();
-    let build: Vec<_> = config
-        .web
-        .build
+    let redirects: Vec<_> = web
         .iter()
+        .flat_map(|web| &web.redirects)
+        .map(Domain::as_str)
+        .collect();
+    let build: Vec<_> = web
+        .iter()
+        .flat_map(|web| &web.build)
         .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let workers: Vec<_> = config
+        .workers
+        .iter()
+        .map(|(name, command)| format!("{name} {command}"))
         .collect();
     remote.release(
         &config.name,
         &[
-            config.web.domain.as_str(),
+            config.domain().map(Domain::as_str).unwrap_or_default(),
             &port,
-            config.web.migrate.as_deref().unwrap_or_default(),
+            web.and_then(|web| web.migrate.as_deref())
+                .unwrap_or_default(),
             &wanted.join("\n"),
             &removed.join("\n"),
             &redirects.join(" "),
             source.dockerfile()?,
             &build.join("\n"),
+            config.storage().map(Storage::as_str).unwrap_or_default(),
+            &workers.join("\n"),
         ],
         |output| source.send(output),
     )?;
-    report(&config, &remote);
+    match web {
+        Some(web) => report_website(&config, web, &remote),
+        None => println!("\n{}'s workers are running.", config.name),
+    }
     report_kept_data(
         &config,
         &databases,
@@ -116,10 +120,36 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     Ok(())
 }
 
+fn confirm_move(config: &Config, live: &LiveApp) -> Result<()> {
+    let wanted = config.domain().map(Domain::as_str);
+    if live.domain.as_deref() == wanted {
+        return Ok(());
+    }
+    let place = live.domain.as_deref().map_or_else(
+        || "with no website".to_owned(),
+        |domain| format!("at {domain}"),
+    );
+    let change = wanted.map_or_else(
+        || "take its website down".to_owned(),
+        |domain| format!("move it to {domain}"),
+    );
+    if !confirm(
+        &format!(
+            "{} is already on this server {place}. Replace it and {change}?",
+            config.name
+        ),
+        "Run goshen deploy in a terminal to decide.",
+    )? {
+        bail!("Nothing was changed. If this is a different app, give it another name.");
+    }
+    Ok(())
+}
+
 fn check_variables(source: &Source, databases: &[Database]) -> Result<()> {
     for database in databases {
-        let variable = database.engine.variable();
-        if source.defines(variable) {
+        if let Some(variable) = database.engine.variable()
+            && source.defines(variable)
+        {
             bail!(
                 "{SECRETS} sets {variable}, but Goshen sets it for {}. Remove one of them.",
                 database.engine
@@ -151,29 +181,23 @@ fn report_kept_data(config: &Config, databases: &[Database], state: &State) {
             .iter()
             .any(|database| database.engine == volume.engine && database.series() == volume.series)
     });
-    for Volume {
-        engine,
-        series,
-        size,
-    } in kept
-    {
+    for volume in kept {
         println!(
-            "\nThe server still has {engine} {series} data that {} no longer uses ({size}). To delete it for good, run this there as root:\n  docker volume rm goshen-{}-{}-{series}",
+            "\nThe server still has {} data that {} no longer uses ({}). To delete it for good, run this there as root:\n  docker volume rm goshen-{}-{}-{}",
+            volume.title(),
             config.name,
+            volume.size,
             config.name,
-            engine.key()
+            volume.engine.key(),
+            volume.series
         );
     }
 }
 
-fn report(config: &Config, remote: &Remote) {
-    println!(
-        "\n{} is running at https://{}",
-        config.name, config.web.domain
-    );
+fn report_website(config: &Config, web: &Web, remote: &Remote) {
+    println!("\n{} is running at https://{}", config.name, web.domain);
     let server = remote.addresses();
-    let (missing, existing): (Vec<_>, Vec<_>) = config
-        .web
+    let (missing, existing): (Vec<_>, Vec<_>) = web
         .domains()
         .map(|domain| (domain, addresses_of(domain.as_str())))
         .partition(|(_, addresses)| addresses.is_empty());
