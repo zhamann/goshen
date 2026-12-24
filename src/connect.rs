@@ -21,7 +21,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let repo = github_repo(folder)?;
     let remote = Remote::new(&config.server);
     let address = remote.address()?;
-    if !server::inspect(&remote, &config.name)?.has_proxy {
+    if server::inspect(&remote, &config.name)?.proxy.is_none() {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
     }
 

@@ -57,6 +57,10 @@ context = "../.."
 
 The paths in its Dockerfile then start at the top of the repo.
 
+### Update Goshen
+
+Install the new version the same way. If it comes with a newer version of [Caddy](https://caddyserver.com), the web proxy in front of your apps, your next `goshen deploy` updates the server too. That interrupts every site on the server for a moment, and a deploy from GitHub never does it. `goshen status` says when an update is waiting.
+
 ### See what the app is doing
 
 ```bash

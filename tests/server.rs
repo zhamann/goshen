@@ -10,6 +10,7 @@ const SITE: &str = "FROM busybox:1.38.0-musl
 COPY version /version
 CMD mkdir -p /www && printf '%s|%s' \"$(cat /version)\" \"$SECRET\" > /www/index.html && exec httpd -f -p \"$PORT\" -h /www
 ";
+const OLD_PROXY: &str = "caddy:2.11.8-alpine";
 const SECRET: &str = "pa$$ \"quoted\" `x`\nsecond line";
 
 struct Server {
@@ -422,6 +423,47 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
     );
     assert_eq!(count("image ls --quiet goshen/shop"), "1");
     assert_eq!(server.shell("find /var/lib/goshen -name 'release.*'"), "");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn a_deploy_from_a_computer_updates_the_proxy_or_leaves_it_running() {
+    let server = Server::start();
+    let shop = App::new("shop", "shop.goshen.internal");
+    let proxy = || server.shell("docker inspect --format '{{.Config.Image}}' goshen-proxy");
+    let containers = || server.shell("docker ps --all --quiet | wc -l");
+    let status = || everything(&server.goshen(&["status"], &shop, ""));
+    assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
+    assert_succeeded(&server.goshen(&["connect"], &shop, ""));
+    let current = proxy();
+    let go_back = || {
+        server.shell(&format!(
+            "docker pull --quiet {OLD_PROXY} && docker stop --time 1 goshen-proxy && docker rm goshen-proxy && docker run --detach --name goshen-proxy --publish 80:80 --publish 443:443 --volume /var/lib/goshen/proxy:/etc/caddy:ro --volume goshen-proxy-data:/data {OLD_PROXY}"
+        ));
+    };
+    go_back();
+    assert!(status().contains("goshen deploy will update it"));
+
+    assert_succeeded(&server.deploy_from_github(&shop));
+    assert_eq!(proxy(), OLD_PROXY);
+    let updated = server.deploy(&shop, "");
+    assert_succeeded(&updated);
+    assert!(everything(&updated).contains("Updating the proxy"));
+    assert_eq!(proxy(), current);
+    assert_eq!(server.visit("shop.goshen.internal"), "one|");
+    assert_eq!(containers(), "2");
+    assert!(!status().contains("goshen deploy will update it"));
+    assert!(!everything(&server.deploy(&shop, "")).contains("Updating the proxy"));
+
+    go_back();
+    server.shell("docker network connect goshen-shop goshen-proxy && sed -i '1i {\\nadmin off\\n}' /var/lib/goshen/proxy/Caddyfile");
+    shop.write("version", "two");
+    let refused = server.deploy(&shop, "");
+    assert_refused(&refused, "the old one is back");
+    assert_refused(&refused, "shop is live, but");
+    assert_eq!(proxy(), OLD_PROXY);
+    assert_eq!(server.visit("shop.goshen.internal"), "two|");
+    assert_eq!(containers(), "2");
 }
 
 #[test]

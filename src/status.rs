@@ -8,6 +8,7 @@ use clap::Args;
 use crate::backup::Moment;
 use crate::config::{Config, Host, Name, Server};
 use crate::known_servers;
+use crate::proxy;
 use crate::remote::Remote;
 use crate::server::database;
 
@@ -127,6 +128,7 @@ impl Report {
         let mut report = Self::default();
         let mut live = HashSet::new();
         let mut running = HashMap::new();
+        let mut is_proxy_behind = false;
         for (key, values) in &rows {
             match (*key, &values[..]) {
                 ("system", [system]) => (*system).clone_into(&mut report.system),
@@ -140,6 +142,7 @@ impl Report {
                 ("disk", [used, total]) => report.disk = Usage::read(used, total)?,
                 ("docker", ["Images", size]) => report.images = Bytes::read(size)?,
                 ("docker", ["Build Cache", size]) => report.build_cache = Bytes::read(size)?,
+                ("proxy", [image]) => is_proxy_behind = proxy::is_behind(image),
                 ("live", [release]) => {
                     live.insert(*release);
                 }
@@ -160,6 +163,9 @@ impl Report {
                     let mut status = (*state).to_owned();
                     let (owner, part) = match (*app, *role) {
                         ("", _) if *container == "goshen-proxy" => {
+                            if is_proxy_behind {
+                                status += ", goshen deploy will update it";
+                            }
                             (Owner::Goshen, Part::Container("proxy".to_owned()))
                         }
                         ("", _) => (Owner::Someone, Part::Container((*container).to_owned())),
@@ -391,6 +397,7 @@ container=goshen-shop-postgres\tshop\tdatabase\tpostgres\t19\t\tUp 5 days
 container=goshen-proxy\t\t\t\t\t\tUp 9 days
 container=registry\t\t\t\t\t\tUp 9 days
 live=goshen-shop-20260102030405
+proxy=caddy:2.0.0-alpine
 docker=Images\t3.214GB
 docker=Containers\t4.096kB
 docker=Build Cache\t0B
@@ -421,7 +428,7 @@ Ubuntu 24.04.5 LTS
     storage                           40 MB
     backups                                  Last copy 2026-01-31 at 03:15 UTC
   Goshen
-    proxy                                    Up 9 days
+    proxy                                    Up 9 days, goshen deploy will update it
   Not from Goshen
     registry                                 Up 9 days
 ";

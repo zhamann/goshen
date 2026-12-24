@@ -28,6 +28,7 @@ printf 'memory=%s\t%s\n' "$(((memory - $(kilobytes MemAvailable)) * 1024))" "$((
 read -r used available < <(df --block-size=1 --output=used,avail "$(docker info --format '{{.DockerRootDir}}')" | tail --lines 1)
 printf 'disk=%s\t%s\n' "$used" "$((used + available))"
 
+docker container inspect --format 'proxy={{.Config.Image}}' goshen-proxy 2> /dev/null || true
 docker ps --all --format 'container={{.Names}}\t{{.Label "goshen.app"}}\t{{.Label "goshen.role"}}\t{{.Label "goshen.engine"}}\t{{.Label "goshen.series"}}\t{{.Label "goshen.domain"}}\t{{.Status}}'
 grep --recursive --no-filename --only-matching --extended-regexp --include '*.caddy' \
   'goshen-[a-z0-9-]+-[0-9]{14}' /var/lib/goshen/proxy/sites 2> /dev/null | sed 's/^/live=/' || true
