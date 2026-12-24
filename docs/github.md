@@ -28,7 +28,7 @@ Anyone who can push to the main branch can deploy, and the code they push runs w
 
 ## Change an environment variable
 
-Edit `.env.production` on your computer and run `goshen deploy`. Later deploys from GitHub keep the new values.
+Edit `.env.production` on your computer and run `goshen deploy`. If the file isn't there, `goshen variables` gets it from the server. Later deploys from GitHub keep the new values.
 
 ## If GitHub can't reach the server
 

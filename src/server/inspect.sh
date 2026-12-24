@@ -23,6 +23,11 @@ if command -v docker > /dev/null; then
     done
 fi
 
+variables=$root/apps/$name/variables
+if [[ -f $variables ]]; then
+  while IFS= read -r -d '' variable; do echo "variable=${variable%%=*}"; done < "$variables"
+fi
+
 backups=$root/apps/$name/backups
 if systemctl is-enabled --quiet "goshen-backup@$name.timer" 2> /dev/null; then
   echo "backups=$(head --lines 2 "$backups/settings" | paste -sd' ')"

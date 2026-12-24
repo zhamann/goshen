@@ -16,6 +16,7 @@ mod restore;
 mod server;
 mod source;
 mod status;
+mod variables;
 
 use std::process::ExitCode;
 
@@ -38,6 +39,8 @@ enum Command {
     Deploy(deploy::Options),
     /// Show the app's latest output
     Logs(logs::Options),
+    /// Get the app's variables from the server and write them to .env.production
+    Variables,
     /// Back up the app's databases and storage now
     Backup,
     /// Put the app's data back from a backup
@@ -66,6 +69,7 @@ fn run(command: Command) -> Result<()> {
         Command::Init(answers) => init::run(&folder, answers),
         Command::Deploy(options) => deploy::run(&folder, &options),
         Command::Logs(options) => logs::run(&folder, &options),
+        Command::Variables => variables::run(&folder),
         Command::Backup => backup::run(&folder),
         Command::Restore(options) => restore::run(&folder, &options),
         Command::Status(options) => status::run(&folder, &options),
