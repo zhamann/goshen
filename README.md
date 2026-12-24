@@ -149,6 +149,12 @@ To update it, change the version and deploy again. Goshen runs one image per app
 | `backups.bucket` | Where to send nightly backups. |
 | `backups.recipient` | An [age](https://age-encryption.org) public key to encrypt backups with. |
 
+The first line of the `goshen.toml` that `goshen init` writes names its schema. With it, an editor that supports TOML schemas, such as VS Code with the Even Better TOML extension, suggests settings and marks mistakes as you type. If your file doesn't have the line, add it at the top:
+
+```toml
+#:schema https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json
+```
+
 Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment variable.
 
 ## Environment variables
