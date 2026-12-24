@@ -23,7 +23,7 @@ After that, `goshen deploy` ships each new version. Visitors keep using the old 
 You need:
 
 - A fresh server running Ubuntu 24.04 or 26.04 that you can connect to with SSH, as root or as a user with passwordless `sudo`
-- A domain
+- A domain or subdomain, if your app has a website
 - An app with a Dockerfile, in a Git repo
 
 Install Goshen on your Mac or Linux computer with npm:
@@ -42,6 +42,8 @@ goshen deploy   # builds the app on the server and puts it online
 ```
 
 The first deploy tells you which DNS record to add. HTTPS starts working once the domain points to your server.
+
+To try Goshen before you have a domain, use a name from [sslip.io](https://sslip.io), a free service that points it at the address inside it. For a server at `203.0.113.10`, that's `my-app.203-0-113-10.sslip.io`, and there's no DNS record to add.
 
 To put another app on the same server, do the same in its repo. If one repo holds several apps, run the commands in each app's folder. Each has its own `goshen.toml`, Dockerfile and `.env.production`.
 
@@ -135,7 +137,7 @@ To update it, change the version and deploy again. Goshen runs one image per app
 |---|---|
 | `name` | Names the app on the server. Each app needs its own. |
 | `server` | The server's address, such as `203.0.113.10` or `ubuntu@203.0.113.10`. A host from your SSH config works too. |
-| `web.domain` | The app's domain. |
+| `web.domain` | The website's domain or subdomain. Required under `[web]`. |
 | `web.redirects` | Other domains that should redirect to it, such as `["www.myapp.com"]`. |
 | `web.image` | A published image to run, instead of building the app. |
 | `web.storage` | A folder in the container that keeps its files between deploys, such as `"/app/uploads"`. |

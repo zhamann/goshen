@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -539,7 +540,12 @@ checked_text!(
 checked_text!(
     Domain,
     is_domain,
-    "a domain looks like myapp.com, in lowercase, with no https:// or path"
+    "a domain is a name such as myapp.com or shop.myapp.com, not an IP address, in lowercase with no https:// or path"
+);
+checked_text!(
+    Host,
+    is_host,
+    "a host is a domain or an IP address, such as myapp.com or 203.0.113.10"
 );
 checked_text!(
     Server,
@@ -635,6 +641,10 @@ fn is_part(text: &str) -> bool {
 }
 
 fn is_domain(text: &str) -> bool {
+    is_host(text) && text.parse::<Ipv4Addr>().is_err()
+}
+
+fn is_host(text: &str) -> bool {
     text.len() <= 253
         && text.contains('.')
         && text.split('.').all(|label| {
@@ -661,7 +671,7 @@ fn is_bucket(text: &str) -> bool {
         return false;
     };
     let (host, port) = host.split_once(':').unwrap_or((host, "443"));
-    is_domain(host)
+    is_host(host)
         && port.parse::<NonZeroU16>().is_ok()
         && (3..=63).contains(&bucket.len())
         && bucket.starts_with(|first: char| first.is_ascii_alphanumeric())
@@ -733,8 +743,12 @@ mod tests {
     }
 
     #[test]
-    fn domains_have_no_scheme_path_or_port() {
-        for domain in ["myapp.com", "www.my-app.co.uk"] {
+    fn domains_are_names_with_no_scheme_path_or_port() {
+        for domain in [
+            "myapp.com",
+            "www.my-app.co.uk",
+            "my-app.203-0-113-10.sslip.io",
+        ] {
             assert!(is_domain(domain), "{domain}");
         }
         for domain in [
@@ -746,6 +760,7 @@ mod tests {
             "MyApp.com",
             "myapp..com",
             "*.myapp.com",
+            "203.0.113.10",
         ] {
             assert!(!is_domain(domain), "{domain}");
         }
