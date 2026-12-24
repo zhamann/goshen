@@ -53,6 +53,9 @@ fn repo(files: &[(&str, &str)]) -> TempDir {
 const SETTINGS: &str =
     "name = \"my-app\"\nserver = \"203.0.113.10\"\n\n[web]\ndomain = \"myapp.com\"\n";
 
+const SCHEMA: &str =
+    "#:schema https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json\n\n";
+
 #[test]
 fn init_asks_again_until_an_answer_works_and_writes_the_file() {
     let folder = TempDir::new().unwrap();
@@ -65,7 +68,7 @@ fn init_asks_again_until_an_answer_works_and_writes_the_file() {
     let written = fs::read_to_string(folder.path().join("goshen.toml")).unwrap();
     assert_eq!(
         written,
-        format!("{SETTINGS}\n[postgres]\nversion = \"19\"\n\n[redis]\nversion = \"8\"\n")
+        format!("{SCHEMA}{SETTINGS}\n[postgres]\nversion = \"19\"\n\n[redis]\nversion = \"8\"\n")
     );
 }
 
@@ -102,7 +105,7 @@ fn init_takes_every_answer_as_a_flag() {
             "Can't reach root@203.0.113.10",
         );
         let written = fs::read_to_string(folder.path().join("goshen.toml")).unwrap();
-        assert_eq!(written, SETTINGS);
+        assert_eq!(written, format!("{SCHEMA}{SETTINGS}"));
     }
     let other = goshen(folder.path(), &["init", "--name", "other"], "");
     assert_refused(&other, "already here with other settings");
@@ -131,7 +134,9 @@ fn init_describes_a_database_with_no_website() {
         );
         assert_eq!(
             fs::read_to_string(folder.path().join("goshen.toml")).unwrap(),
-            "name = \"analytics\"\nserver = \"203.0.113.10\"\n\n[postgres]\nversion = \"19\"\n"
+            format!(
+                "{SCHEMA}name = \"analytics\"\nserver = \"203.0.113.10\"\n\n[postgres]\nversion = \"19\"\n"
+            )
         );
     }
     assert_refused(

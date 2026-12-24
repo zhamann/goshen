@@ -131,7 +131,7 @@ impl Answers {
 }
 
 fn write(folder: &Path, config: &Config) -> Result<()> {
-    let text = toml::to_string(config).context("Can't write the settings as TOML")?;
+    let text = config.to_text()?;
     File::create_new(folder.join(FILE))
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .with_context(|| format!("Can't write {FILE}"))?;

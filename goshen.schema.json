@@ -1,0 +1,191 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Config",
+  "type": "object",
+  "properties": {
+    "backups": {
+      "description": "Nightly backups of the app's databases and storage",
+      "type": "object",
+      "properties": {
+        "bucket": {
+          "description": "Where to send backups, such as https://s3.us-east-1.amazonaws.com/my-backups",
+          "type": "string"
+        },
+        "recipient": {
+          "description": "An age public key to encrypt backups with",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bucket"
+      ]
+    },
+    "mysql": {
+      "description": "A MySQL database. The app gets its address in DATABASE_URL",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The app whose database to use, instead of a version",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version to run, such as \"19\", for a database of the app's own",
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "description": "The app whose database to use, instead of a version",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version to run, such as \"19\", for a database of the app's own",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "minProperties": 1
+      },
+      "minProperties": 1
+    },
+    "name": {
+      "description": "The app's name on the server. Each app needs its own",
+      "type": "string"
+    },
+    "postgres": {
+      "description": "A Postgres database. The app gets its address in DATABASE_URL",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The app whose database to use, instead of a version",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version to run, such as \"19\", for a database of the app's own",
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "description": "The app whose database to use, instead of a version",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version to run, such as \"19\", for a database of the app's own",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "minProperties": 1
+      },
+      "minProperties": 1
+    },
+    "redis": {
+      "description": "A Redis database. The app gets its address in REDIS_URL",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The app whose database to use, instead of a version",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version to run, such as \"19\", for a database of the app's own",
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "description": "The app whose database to use, instead of a version",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version to run, such as \"19\", for a database of the app's own",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "minProperties": 1
+      },
+      "minProperties": 1
+    },
+    "server": {
+      "description": "The server's address, such as 203.0.113.10 or ubuntu@203.0.113.10. A host from your SSH config works too",
+      "type": "string"
+    },
+    "sqlite": {
+      "description": "A SQLite database in /data. The app gets its address in DATABASE_URL",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "web": {
+      "description": "The app's website",
+      "type": "object",
+      "properties": {
+        "build": {
+          "description": "Values the Dockerfile takes as ARGs. They're saved in Git and the image, so never put a secret here",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "description": "The folder to build from, when the app needs files from outside its own, such as ../..",
+          "type": "string"
+        },
+        "domain": {
+          "description": "The website's domain, such as myapp.com",
+          "type": "string"
+        },
+        "image": {
+          "description": "A published image to run instead of building the app, such as nginx:1.31",
+          "type": "string"
+        },
+        "migrate": {
+          "description": "A command to run before each new version goes live, such as a database migration",
+          "type": "string"
+        },
+        "port": {
+          "description": "The port the app listens on. The default is the one the Dockerfile exposes, or 3000",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1
+        },
+        "redirects": {
+          "description": "Other domains that redirect to it, such as www.myapp.com",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "storage": {
+          "description": "A folder in the container that keeps its files between deploys, such as /app/uploads",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "domain"
+      ]
+    },
+    "workers": {
+      "description": "Programs that run beside the website, each with a name and its command",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "server"
+  ]
+}

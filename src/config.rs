@@ -15,33 +15,48 @@ use crate::database::{Database, DatabaseId, Engine, Link};
 
 pub const FILE: &str = "goshen.toml";
 
+const SCHEMA: &str = "https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json";
+
 const SQLITE_FOLDER: &str = "/data";
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The app's name on the server. Each app needs its own
     pub name: Name,
+    /// The server's address, such as 203.0.113.10 or ubuntu@203.0.113.10. A host from your SSH config works too
     pub server: Server,
+    /// The app's website
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<Web>,
+    /// Programs that run beside the website, each with a name and its command
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workers: BTreeMap<Name, String>,
+    /// A Postgres database. The app gets its address in DATABASE_URL
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postgres: Option<Section>,
+    /// A MySQL database. The app gets its address in DATABASE_URL
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mysql: Option<Section>,
+    /// A SQLite database in /data. The app gets its address in DATABASE_URL
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqlite: Option<Sqlite>,
+    /// A Redis database. The app gets its address in REDIS_URL
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redis: Option<Section>,
+    /// Nightly backups of the app's databases and storage
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backups: Option<Backups>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, expecting = "a [backups] section")]
 pub struct Backups {
+    /// Where to send backups, such as https://s3.us-east-1.amazonaws.com/my-backups
     pub bucket: Bucket,
+    /// An age public key to encrypt backups with
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient: Option<Recipient>,
 }
@@ -61,9 +76,12 @@ enum Origin {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(extend("minProperties" = 1)))]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    /// The version to run, such as "19", for a database of the app's own
     version: Option<Version>,
+    /// The app whose database to use, instead of a version
     from: Option<Name>,
 }
 
@@ -182,33 +200,43 @@ impl From<Origin> for toml::Table {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, expecting = "a [sqlite] section")]
 pub struct Sqlite {}
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, expecting = "a [web] section")]
 pub struct Web {
+    /// The website's domain, such as myapp.com
     pub domain: Domain,
+    /// Other domains that redirect to it, such as www.myapp.com
     #[serde(
         default,
         deserialize_with = "domain_list",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub redirects: Vec<Domain>,
+    /// A published image to run instead of building the app, such as nginx:1.31
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<Image>,
+    /// A folder in the container that keeps its files between deploys, such as /app/uploads
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<Storage>,
+    /// The folder to build from, when the app needs files from outside its own, such as ../..
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<PathBuf>,
+    /// The port the app listens on. The default is the one the Dockerfile exposes, or 3000
     #[serde(
         default,
         deserialize_with = "port",
         skip_serializing_if = "Option::is_none"
     )]
     pub port: Option<NonZeroU16>,
+    /// A command to run before each new version goes live, such as a database migration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    /// Values the Dockerfile takes as ARGs. They're saved in Git and the image, so never put a secret here
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub build: BTreeMap<Variable, String>,
 }
@@ -336,6 +364,11 @@ impl Config {
         };
         config.check()?;
         Ok(config)
+    }
+
+    pub fn to_text(&self) -> Result<String> {
+        let settings = toml::to_string(self).context("Can't write the settings as TOML")?;
+        Ok(format!("#:schema {SCHEMA}\n\n{settings}"))
     }
 
     fn check(&self) -> Result<()> {
@@ -494,6 +527,7 @@ impl Config {
 macro_rules! checked_text {
     ($type:ident, $is_valid:ident, $rule:literal) => {
         #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+        #[cfg_attr(test, derive(schemars::JsonSchema))]
         #[serde(try_from = "String")]
         pub struct $type(String);
 
@@ -720,7 +754,47 @@ fn is_server(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use schemars::generate::SchemaSettings;
+    use schemars::transform::RecursiveTransform;
+    use schemars::{JsonSchema, Schema, SchemaGenerator};
+
     use super::*;
+
+    impl JsonSchema for Section {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "Section".into()
+        }
+
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            let named = Settings::json_schema(generator);
+            let mut section = named.clone();
+            section.insert("additionalProperties".to_owned(), named.into());
+            section
+        }
+    }
+
+    fn remove_null(schema: &mut Schema) {
+        if let Some(kinds) = schema.get_mut("type")
+            && let Some([kind, _null]) = kinds.as_array().map(Vec::as_slice)
+        {
+            *kinds = kind.clone();
+        }
+    }
+
+    #[test]
+    fn the_published_schema_matches_the_settings() {
+        let schema = SchemaSettings::draft07()
+            .with(|settings| settings.inline_subschemas = true)
+            .with_transform(RecursiveTransform(remove_null))
+            .into_generator()
+            .into_root_schema_for::<Config>();
+        let current = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("goshen.schema.json");
+        if fs::read_to_string(&file).ok().as_ref() != Some(&current) {
+            fs::write(&file, current).unwrap();
+            panic!("goshen.schema.json was out of date. It's now rewritten, so commit it.");
+        }
+    }
 
     #[test]
     fn names_are_safe_to_use_for_containers_and_files() {
