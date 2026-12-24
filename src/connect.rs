@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
-use clap::Subcommand;
 
 use crate::config::Config;
 use crate::deploy;
@@ -16,19 +15,7 @@ use crate::source::split_at_context;
 const CONNECT: &str = include_str!("server/connect.sh");
 const GATE: &str = include_str!("server/gate.sh");
 
-#[derive(Subcommand)]
-pub enum Service {
-    /// Deploy on pushes to the repo's main branch, using GitHub Actions
-    Github,
-}
-
-pub fn run(folder: &Path, service: &Service) -> Result<()> {
-    match service {
-        Service::Github => connect_github(folder),
-    }
-}
-
-fn connect_github(folder: &Path) -> Result<()> {
+pub fn run(folder: &Path) -> Result<()> {
     let config = Config::read(folder)?;
     let place = Place::find(folder, &config)?;
     let repo = github_repo(folder)?;
@@ -164,7 +151,7 @@ fn set_secret(folder: &Path, repo: &str, name: &str, value: &str) -> Result<()> 
         .write_all(value.as_bytes());
     if !child.wait()?.success() || written.is_err() {
         bail!(
-            "GitHub didn't take the key, so nothing deploys yet. You need admin access to {repo}. Then run goshen connect github again."
+            "GitHub didn't take the key, so nothing deploys yet. You need admin access to {repo}. Then run goshen connect again."
         );
     }
     Ok(())

@@ -395,20 +395,20 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
     let shop = App::new("shop", "shop.goshen.internal");
     shop.write(".env.production", "SECRET=kept\n");
     assert_refused(
-        &server.goshen(&["connect", "github"], &shop, ""),
+        &server.goshen(&["connect"], &shop, ""),
         "Run goshen init first",
     );
     assert_succeeded(&server.goshen(&["init", "--yes"], &shop, ""));
     assert_succeeded(&server.deploy(&shop, ""));
 
-    assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
+    assert_succeeded(&server.goshen(&["connect"], &shop, ""));
     let workflow = fs::read_to_string(shop.folder.join(".github/workflows/deploy.yml"));
     assert!(workflow.unwrap().contains(concat!(
         "npm install --global goshen@",
         env!("CARGO_PKG_VERSION")
     )));
     let replaced = server.secret();
-    let again = server.goshen(&["connect", "github"], &shop, "");
+    let again = server.goshen(&["connect"], &shop, "");
     assert_succeeded(&again);
     assert!(everything(&again).contains("Kept .github/workflows/deploy.yml"));
     assert_ne!(server.secret(), replaced);
@@ -519,7 +519,7 @@ fn an_app_can_share_its_repo_and_build_from_all_of_it() {
         "hi there, $you one|kept"
     );
 
-    assert_succeeded(&server.goshen(&["connect", "github"], &shop, ""));
+    assert_succeeded(&server.goshen(&["connect"], &shop, ""));
     let workflow = shop.repo.path().join(".github/workflows/deploy-shop.yml");
     let workflow = fs::read_to_string(workflow).unwrap();
     assert!(workflow.contains("working-directory: apps/shop/"));
@@ -623,7 +623,7 @@ fn an_app_can_be_workers_alone_or_a_published_image() {
     assert_succeeded(&server.deploy(&bot, ""));
     assert_eq!(logs(), "one");
     bot.write("version", "two");
-    assert_succeeded(&server.goshen(&["connect", "github"], &bot, ""));
+    assert_succeeded(&server.goshen(&["connect"], &bot, ""));
     assert_succeeded(&server.deploy_from_github(&bot));
     assert_eq!(logs(), "two");
 

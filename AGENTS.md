@@ -10,7 +10,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 - An app is a website, workers or both, all run from one image. `web.image` is sent as a one-line Dockerfile, so the server handles it like any other build.
 - Labels also say which databases an app has. Each one is a container named `goshen-<app>-<engine>` and a volume named `goshen-<app>-<engine>-<series>`. A series is the versions that can read the same data, and `src/database.rs` defines it. `web.storage` is handled as one more database, named `storage`. Data that no container uses is kept until someone deletes it.
 - `common.sh` and `databases.sh` are joined to the front of the scripts that need them.
-- `goshen connect github` adds a key to the server that can only run `gate.sh`. It checks each value the key sends, then runs the copies of `inspect.sh` and `release.sh` saved with it. Those copies match the Goshen version in the app's workflow, so raise the version in `Cargo.toml` when a change to either script changes what it's sent.
+- `goshen connect` adds a key to the server that can only run `gate.sh`. It checks each value the key sends, then runs the copies of `inspect.sh` and `release.sh` saved with it. Those copies match the Goshen version in the app's workflow, so raise the version in `Cargo.toml` when a change to either script changes what it's sent.
 - Each app has its own Docker network, joined only by the proxy, so apps can't reach each other.
 
 ## Rules
@@ -46,7 +46,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 
 ## Releases
 
-Land a `chore: release X.Y.Z` pull request that raises the version in `Cargo.toml` and `Cargo.lock`. Once it's on `main`, the release workflow runs CI, publishes to crates.io and npm, and makes the GitHub release. If it fails, re-run it: it skips what's already published. `goshen connect github` writes a workflow that installs the same version from npm, so a version has to reach npm.
+Land a `chore: release X.Y.Z` pull request that raises the version in `Cargo.toml` and `Cargo.lock`. Once it's on `main`, the release workflow runs CI, publishes to crates.io and npm, and makes the GitHub release. If it fails, re-run it: it skips what's already published. `goshen connect` writes a workflow that installs the same version from npm, so a version has to reach npm.
 
 ## Git and pull requests
 

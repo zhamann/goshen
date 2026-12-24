@@ -3,7 +3,7 @@
 Deploy the app from your computer first, so the server has its environment variables. Then, in the folder that has its `goshen.toml`, run:
 
 ```bash
-goshen connect github
+goshen connect
 ```
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who can change the repo's settings. The command:
@@ -36,6 +36,6 @@ GitHub's machines connect to your server over SSH. If its SSH port is only open 
 
 ## Replace or remove the key
 
-Run `goshen connect github` again to replace the key. Do that too after changing the app's name or server, or after updating Goshen.
+Run `goshen connect` again to replace the key. Do that too after changing the app's name or server, or after updating Goshen.
 
 To remove it, delete the line ending in `goshen-deploy-my-app` from `~/.ssh/authorized_keys` on the server, with your app's name in place of `my-app`. Then delete the workflow and the secret it uses.
