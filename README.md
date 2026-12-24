@@ -73,7 +73,7 @@ Each deploy starts new logs. Outside the app's folder, name the app, as in `gosh
 goshen status
 ```
 
-This shows how much of the server's CPU, memory and disk is in use, then what each app's website, workers, databases and storage take up. It covers everything on the server, including apps from other repos, data no app uses anymore and containers Goshen didn't start.
+This shows how much of the server's CPU, memory and disk is in use, then what each app's website, workers, databases and storage take up, and when it was last backed up. It covers everything on the server, including apps from other repos, data no app uses anymore and containers Goshen didn't start.
 
 In an app's folder, it shows that app's server. Anywhere else, it shows every server you've used from this computer. Goshen lists those in `~/.config/goshen/servers` when you run `init`, `deploy` or `status`, and `goshen logs --app` looks for the app on them. To add one from another computer, run `goshen status --server 203.0.113.10`. If you stop using a server, remove its line.
 

@@ -1255,6 +1255,9 @@ fn backups_run_by_themselves_until_someone_turns_them_off() {
     assert_eq!(counts(), "2|2");
     bucket.shell("mv /srv/copies /srv/away");
     server.shell("! systemctl start goshen-backup@counter.service 2> /dev/null");
+    let status = everything(&server.goshen(&["status"], &app, ""));
+    assert!(status.contains("Last copy 20"), "{status}");
+    assert!(status.contains("last try failed"), "{status}");
     bucket.shell("mv /srv/away /srv/copies");
     app.set_databases(&on);
     let warned = server.deploy_from_github(&app);
@@ -1263,6 +1266,9 @@ fn backups_run_by_themselves_until_someone_turns_them_off() {
     let retried = server.deploy(&app, "");
     assert_succeeded(&retried);
     assert!(everything(&retried).contains("Backed up counter"));
+    let status = everything(&server.goshen(&["status"], &app, ""));
+    assert!(status.contains("Last copy 20"), "{status}");
+    assert!(!status.contains("last try failed"), "{status}");
 
     app.set_databases(&off);
     let stopped = server.deploy(&app, "");

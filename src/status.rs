@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 
+use crate::backup::Moment;
 use crate::config::{Config, Host, Name, Server};
 use crate::known_servers;
 use crate::remote::Remote;
@@ -104,6 +105,7 @@ enum Part {
     Web { release: String },
     Worker { name: String, release: String },
     Data(String),
+    Backups,
     Container(String),
 }
 
@@ -191,6 +193,18 @@ impl Report {
                     if *containers == "0" {
                         "Not in use".clone_into(&mut resources.status);
                     }
+                }
+                ("backup", [app, last, result]) => {
+                    let mut status = if last.is_empty() {
+                        "No copy yet".to_owned()
+                    } else {
+                        format!("Last copy {}", checked::<Moment>(last)?)
+                    };
+                    if *result == "failed" {
+                        status += ", last try failed";
+                    }
+                    let group = report.groups.entry(Owner::app(app)?).or_default();
+                    group.parts.entry(Part::Backups).or_default().status = status;
                 }
                 _ => {}
             }
@@ -300,6 +314,7 @@ impl Part {
     fn title(&self) -> &str {
         match self {
             Self::Web { .. } => "web",
+            Self::Backups => "backups",
             Self::Worker { name, .. } | Self::Data(name) | Self::Container(name) => name,
         }
     }
@@ -383,6 +398,8 @@ volume=\t\t\t12kB\t1
 volume=shop\tpostgres\t19\t1.25GB\t1
 volume=shop\tstorage\t1\t40MB\t2
 volume=blog\tredis.cache\t8\t512B\t0
+backup=blog\t\tfailed
+backup=shop\t2026-01-31T03-15-09Z\tinactive
 ";
         let report = Report::read(answer).unwrap().unwrap().to_string();
         let expected = "\
@@ -395,12 +412,14 @@ Ubuntu 24.04.5 LTS
                       CPU   MEMORY     DATA
   blog
     redis.cache 8                     512 B  Not in use
+    backups                                  No copy yet, last try failed
   shop  myapp.com
     web                                      Exited (0) 1 second ago, not live
     web              1.5%   105 MB           Up 3 days
     emails                                   Restarting (1) 2 seconds ago
     Postgres 19      0.5%   1.6 GB   1.2 GB  Up 5 days
     storage                           40 MB
+    backups                                  Last copy 2026-01-31 at 03:15 UTC
   Goshen
     proxy                                    Up 9 days
   Not from Goshen
