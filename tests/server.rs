@@ -907,6 +907,13 @@ fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
     let backup = backups[0].lines().find(|line| line.contains("postgres"));
     assert!(server.shell(backup.unwrap()).contains("COPY public.starts"));
 
+    app.set_databases(&format!("[postgres]\nversion = \"19.999\"\n\n{REDIS}"));
+    assert_refused(&server.deploy(&app, ""), "Check that this version exists");
+    assert_eq!(
+        server.shell("docker ps --quiet --filter name=goshen-counter-postgres | wc -l"),
+        "1"
+    );
+
     app.set("migrate = \"exit 1\"", &format!("{POSTGRES_19}{REDIS}"));
     assert_refused(&server.deploy(&app, ""), "The migration failed");
     assert_eq!(counts(), "2|2");
