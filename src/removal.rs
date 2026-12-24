@@ -51,13 +51,18 @@ pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<
         .volumes
         .iter()
         .filter(|volume| {
-            state.used.contains(&volume.engine)
-                && !wanted
-                    .iter()
-                    .any(|database| database.engine == volume.engine)
+            state.used.contains(&volume.id)
+                && !wanted.iter().any(|database| database.id == volume.id)
                 && state.is_current(volume)
         })
         .map(|volume| {
+            if let Some((_, client)) = state.clients.iter().find(|(id, _)| *id == volume.id) {
+                bail!(
+                    "{client} uses {}'s {}, so it has to stay. Remove it from {client}'s {FILE} and deploy {client} first. Nothing was changed.",
+                    config.name,
+                    volume.id
+                );
+            }
             let fate = if keep_data {
                 Fate::Keep
             } else {
@@ -70,12 +75,12 @@ pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<
 
 fn ask_about(config: &Config, volume: &Volume) -> Result<Fate> {
     const UNATTENDED: &str = "Pass --keep-data to stop the database and keep its data, or run goshen deploy in a terminal to choose. Nothing was changed.";
-    let Volume { engine, size, .. } = volume;
+    let Volume { id, size, .. } = volume;
     let title = volume.title();
     let name = &config.name;
     eprintln!(
-        "{FILE} no longer has {engine}. {name}'s {title} data takes up {size}, and Goshen has no backup of it.
-  keep    Stop using it but leave the data on the server. Put {engine} back in {FILE} to reconnect it.
+        "{FILE} no longer has {id}. {name}'s {title} data takes up {size}, and Goshen has no backup of it.
+  keep    Stop using it but leave the data on the server. Put {id} back in {FILE} to reconnect it.
   delete  Delete the data for good.
   cancel  Change nothing."
     );
@@ -84,7 +89,7 @@ fn ask_about(config: &Config, volume: &Volume) -> Result<Fate> {
         Choice::Cancel => bail!("Nothing was changed."),
         Choice::Delete => {
             let typed: String = ask(
-                &format!("Type {name} to delete its {engine} data for good"),
+                &format!("Type {name} to delete its {id} data for good"),
                 None,
                 UNATTENDED,
             )?;

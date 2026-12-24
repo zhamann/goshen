@@ -108,6 +108,38 @@ fn init_takes_every_answer_as_a_flag() {
 }
 
 #[test]
+fn init_describes_a_database_with_no_website() {
+    let folder = TempDir::new().unwrap();
+    let flags = [
+        "init",
+        "--name",
+        "analytics",
+        "--domain",
+        "none",
+        "--server",
+        "203.0.113.10",
+    ];
+    assert_refused(&goshen(folder.path(), &flags, ""), "nothing to run");
+    assert!(!folder.path().join("goshen.toml").exists());
+
+    let flags = [&flags[..], &["--database", "postgres"]].concat();
+    for _ in 0..2 {
+        assert_refused(
+            &goshen(folder.path(), &flags, ""),
+            "Can't reach root@203.0.113.10",
+        );
+        assert_eq!(
+            fs::read_to_string(folder.path().join("goshen.toml")).unwrap(),
+            "name = \"analytics\"\nserver = \"203.0.113.10\"\n\n[postgres]\nversion = \"19\"\n"
+        );
+    }
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "Can't reach root@203.0.113.10",
+    );
+}
+
+#[test]
 fn init_with_nobody_to_answer_names_the_missing_flag() {
     let folder = TempDir::new().unwrap();
     let output = goshen(folder.path(), &["init", "--name", "my-app"], "");
@@ -183,6 +215,7 @@ fn deploy_runs_workers_without_a_website_but_needs_one_or_the_other() {
         ),
         ("", "nothing to run"),
         ("[workers]\n", "nothing to run"),
+        ("[postgres]\nfrom = \"shop\"\n", "nothing to run"),
         ("[workers]\nbot = \" \"\n", "needs a command"),
         ("[workers]\nbot = \"a\\nb\"\n", "needs a command"),
         ("[workers]\n\"../bot\" = \"./bot\"\n", "a name is up to 40"),
@@ -241,6 +274,17 @@ fn deploy_refuses_a_variable_that_goshen_sets() {
     assert_refused(
         &goshen(folder.path(), &["deploy"], ""),
         ".env.production sets DATABASE_URL",
+    );
+    let settings = format!("{SETTINGS}\n[postgres.reports]\nfrom = \"analytics\"\n");
+    fs::write(folder.path().join("goshen.toml"), settings).unwrap();
+    fs::write(
+        folder.path().join(".env.production"),
+        "REPORTS_DATABASE_URL=x",
+    )
+    .unwrap();
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        ".env.production sets REPORTS_DATABASE_URL",
     );
 }
 

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 
 use crate::config::Name;
-use crate::database::Engine;
+use crate::database::{DatabaseId, Engine};
 use crate::remote::Remote;
 
 pub const INSPECT: &str = concat!(
@@ -15,8 +15,9 @@ pub struct State {
     pub has_proxy: bool,
     pub web_listeners: Vec<String>,
     pub app: Option<LiveApp>,
-    pub used: Vec<Engine>,
-    pub running: Vec<(Engine, String)>,
+    pub used: Vec<DatabaseId>,
+    pub running: Vec<(DatabaseId, String)>,
+    pub clients: Vec<(DatabaseId, Name)>,
     pub volumes: Vec<Volume>,
 }
 
@@ -25,16 +26,16 @@ pub struct LiveApp {
 }
 
 pub struct Volume {
-    pub engine: Engine,
+    pub id: DatabaseId,
     pub series: String,
     pub size: String,
 }
 
 impl Volume {
     pub fn title(&self) -> String {
-        match self.engine {
+        match self.id.engine {
             Engine::Storage => "storage".to_owned(),
-            engine => format!("{engine} {}", self.series),
+            _ => format!("{} {}", self.id, self.series),
         }
     }
 }
@@ -43,7 +44,7 @@ impl State {
     pub fn is_current(&self, volume: &Volume) -> bool {
         self.running
             .iter()
-            .find(|(engine, _)| *engine == volume.engine)
+            .find(|(id, _)| *id == volume.id)
             .is_none_or(|(_, series)| *series == volume.series)
     }
 }
@@ -61,10 +62,15 @@ pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
                     domain: (!value.is_empty()).then(|| value.to_owned()),
                 });
             }
-            "uses" => state.used.push(engine(value)?),
+            "uses" => state.used.push(database(value)?),
             "database" => {
                 let (name, series) = value.split_once(' ').context("Unexpected database")?;
-                state.running.push((engine(name)?, series.to_owned()));
+                state.running.push((database(name)?, series.to_owned()));
+            }
+            "client" => {
+                let (name, app) = value.split_once(' ').context("Unexpected client")?;
+                let app = app.parse().map_err(|problem: String| anyhow!(problem))?;
+                state.clients.push((database(name)?, app));
             }
             "volume" => state.volumes.push(volume(value)?),
             _ => {}
@@ -79,12 +85,13 @@ fn volume(text: &str) -> Result<Volume> {
         return Err(anyhow!("The server described a volume as \"{text}\""));
     };
     Ok(Volume {
-        engine: engine(name)?,
+        id: database(name)?,
         series: series.to_owned(),
         size: size.to_owned(),
     })
 }
 
-fn engine(name: &str) -> Result<Engine> {
-    Engine::from_key(name).with_context(|| format!("The server has an unknown database, {name}"))
+fn database(name: &str) -> Result<DatabaseId> {
+    DatabaseId::from_key(name)
+        .with_context(|| format!("The server has an unknown database, {name}"))
 }

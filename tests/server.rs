@@ -434,7 +434,7 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
 
     let release = |domain: &str, port: &str, databases: &str, removals: &str| {
         format!(
-            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f\x1f\x1f\x1f"
+            "release\x1f{domain}\x1f{port}\x1f\x1f{databases}\x1f{removals}\x1f\x1fDockerfile\x1f\x1f\x1f\x1f\x1f"
         )
     };
     let shop_domain = "shop.goshen.internal";
@@ -453,6 +453,10 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         release(shop_domain, "", "", "")
             .replace("Dockerfile\x1f\x1f\x1f", "Dockerfile\x1f\x1f\x1f../blog id"),
         release("", "", "", ""),
+        release(shop_domain, "", "", "").replace(
+            "Dockerfile\x1f\x1f\x1f\x1f",
+            "Dockerfile\x1f\x1f\x1f\x1fpostgres ../blog",
+        ),
     ] {
         let answer = server.send_with_deploy_key(&request, &[]);
         assert_refused(&answer, "This key can only deploy shop");
@@ -777,6 +781,113 @@ fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
     app.write("Dockerfile", include_str!("counter/Dockerfile"));
     assert_succeeded(&server.deploy(&app, ""));
     assert_eq!(counts(), "3");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn apps_share_a_database_and_nothing_else() {
+    let server = Server::start();
+    let counter = |name: &str, databases: &str| {
+        let app = App::new(name, &format!("{name}.goshen.internal"));
+        app.write("Dockerfile", include_str!("counter/Dockerfile"));
+        app.write("count", include_str!("counter/count"));
+        app.write(
+            "goshen.toml",
+            &format!("name = \"{name}\"\nserver = \"admin@server\"\n\n[web]\ndomain = \"{name}.goshen.internal\"\nmigrate = \"sh /count migrate\"\n\n{databases}"),
+        );
+        app
+    };
+    let shared = "[postgres]\nfrom = \"analytics\"\n";
+    let analytics = App::new("analytics", "unused.goshen.internal");
+    let describe = |databases: &str| {
+        analytics.write(
+            "goshen.toml",
+            &format!("name = \"analytics\"\nserver = \"admin@server\"\n\n{databases}"),
+        );
+    };
+    fs::remove_dir_all(analytics.folder.join(".git")).unwrap();
+    fs::remove_file(analytics.folder.join("Dockerfile")).unwrap();
+    describe(POSTGRES_19);
+    let shop = counter("shop", shared);
+
+    assert_succeeded(&server.goshen(&["init", "--yes"], &analytics, ""));
+    assert_refused(
+        &server.deploy(&shop, ""),
+        "Deploy analytics with [postgres]",
+    );
+    let started = server.deploy(&analytics, "");
+    assert_succeeded(&started);
+    assert!(everything(&started).contains("from = \"analytics\""));
+
+    assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(server.visit("shop.goshen.internal"), "1");
+    let admin = counter(
+        "admin",
+        "[postgres.reports]\nfrom = \"analytics\"\n\n[redis.cache]\nversion = \"8\"\n",
+    );
+    admin.write(
+        "Dockerfile",
+        &include_str!("counter/Dockerfile").replace(
+            "[\"sh\", \"/count\"]",
+            "DATABASE_URL=$REPORTS_DATABASE_URL REDIS_URL=$CACHE_REDIS_URL exec sh /count",
+        ),
+    );
+    assert_succeeded(&server.deploy(&admin, ""));
+    assert_eq!(server.visit("admin.goshen.internal"), "2|1");
+
+    let web = |app: &str| {
+        server.shell(&format!(
+            "docker ps --quiet --filter label=goshen.app={app} --filter label=goshen.role=web"
+        ))
+    };
+    let reaches = |host: &str| {
+        server.shell(&format!(
+            "docker exec {} ping -c 1 -W 2 {host} > /dev/null 2>&1 && echo yes || echo no",
+            web("shop")
+        ))
+    };
+    let address = server.shell(&format!(
+        "docker inspect --format '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}}{{{{end}}}}' {}",
+        web("admin")
+    ));
+    assert_eq!(reaches("goshen-analytics-postgres"), "yes");
+    assert_eq!(reaches(&address), "no");
+
+    describe(REDIS);
+    for flags in [&["deploy"][..], &["deploy", "--keep-data"]] {
+        assert_refused(
+            &server.goshen(flags, &analytics, ""),
+            "uses analytics's Postgres, so it has to stay",
+        );
+    }
+
+    describe(POSTGRES_19);
+    server.shell("docker stop goshen-analytics-postgres && docker rm goshen-analytics-postgres");
+    assert_succeeded(&server.deploy(&analytics, ""));
+    server.shell(&format!("docker restart {}", web("shop")));
+    assert_eq!(server.visit("shop.goshen.internal"), "3");
+
+    let blog = counter("blog", "");
+    assert_succeeded(&server.deploy(&blog, ""));
+    assert_succeeded(&server.goshen(&["connect"], &blog, ""));
+    assert_succeeded(&server.deploy_from_github(&blog));
+    let greedy = counter("blog", shared);
+    assert_refused(
+        &server.deploy_from_github(&greedy),
+        "A deploy key can't connect blog to analytics's postgres",
+    );
+    let networks = || {
+        server.shell("docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' goshen-analytics-postgres")
+    };
+    assert_eq!(networks(), "goshen-admin goshen-analytics goshen-shop");
+    assert_succeeded(&server.deploy(&greedy, ""));
+    assert_succeeded(&server.deploy_from_github(&greedy));
+    assert_eq!(server.visit("blog.goshen.internal"), "5");
+
+    let shop_alone = counter("shop", "");
+    assert_succeeded(&server.deploy(&shop_alone, ""));
+    assert_eq!(server.visit("shop.goshen.internal"), "none");
+    assert_eq!(networks(), "goshen-admin goshen-analytics goshen-blog");
 }
 
 fn guide_commands(heading: &str) -> Vec<String> {

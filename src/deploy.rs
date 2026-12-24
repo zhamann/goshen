@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use clap::Args;
 
 use crate::config::{Config, Domain, Storage, Web};
-use crate::database::Database;
+use crate::database::{Database, DatabaseId};
 use crate::deploy_key::{self, DeployKey};
 use crate::prompt::confirm;
 use crate::remote::{Remote, addresses_of};
@@ -30,7 +30,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let config = Config::read(folder)?;
     let source = Source::read(folder, &config)?;
     let databases = config.databases();
-    check_variables(&source, &databases)?;
+    check_variables(&source, &config.database_ids())?;
     let remote = match DeployKey::from_environment(&config)? {
         Some(_) if source.has_variables() => bail!(
             "{SECRETS} can't be sent with {}. Run goshen deploy from your computer to change the app's variables.",
@@ -59,7 +59,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         .map(|database| {
             format!(
                 "{} {} {}",
-                database.engine.key(),
+                database.id.key(),
                 database.version,
                 database.series()
             )
@@ -70,7 +70,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         .map(|removal| {
             format!(
                 "{} {} {}",
-                removal.volume.engine.key(),
+                removal.volume.id.key(),
                 removal.volume.series,
                 removal.fate.key()
             )
@@ -85,6 +85,11 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         .iter()
         .flat_map(|web| &web.build)
         .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let links: Vec<_> = config
+        .links()
+        .iter()
+        .map(|link| format!("{} {}", link.id.key(), link.app))
         .collect();
     let workers: Vec<_> = config
         .workers
@@ -105,12 +110,14 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             &build.join("\n"),
             config.storage().map(Storage::as_str).unwrap_or_default(),
             &workers.join("\n"),
+            &links.join("\n"),
         ],
         |output| source.send(output),
     )?;
     match web {
         Some(web) => report_website(&config, web, &remote),
-        None => println!("\n{}'s workers are running.", config.name),
+        None if config.runs_an_image() => println!("\n{}'s workers are running.", config.name),
+        None => report_standalone(&config, &databases),
     }
     report_kept_data(
         &config,
@@ -145,14 +152,13 @@ fn confirm_move(config: &Config, live: &LiveApp) -> Result<()> {
     Ok(())
 }
 
-fn check_variables(source: &Source, databases: &[Database]) -> Result<()> {
+fn check_variables(source: &Source, databases: &[DatabaseId]) -> Result<()> {
     for database in databases {
-        if let Some(variable) = database.engine.variable()
-            && source.defines(variable)
+        if let Some(variable) = database.variable()
+            && source.defines(&variable)
         {
             bail!(
-                "{SECRETS} sets {variable}, but Goshen sets it for {}. Remove one of them.",
-                database.engine
+                "{SECRETS} sets {variable}, but Goshen sets it for {database}. Remove one of them."
             );
         }
     }
@@ -161,12 +167,12 @@ fn check_variables(source: &Source, databases: &[Database]) -> Result<()> {
 
 fn check_versions(config: &Config, databases: &[Database], state: &State) -> Result<()> {
     for database in databases {
-        let engine = database.engine;
-        if let Some((_, current)) = state.running.iter().find(|(running, _)| *running == engine)
+        let id = &database.id;
+        if let Some((_, current)) = state.running.iter().find(|(running, _)| running == id)
             && *current != database.series()
         {
             bail!(
-                "{} is running {engine} {current}, and Goshen can't move its data to {} yet. Nothing was changed.\nTo move it yourself, see https://github.com/zhamann/goshen/blob/main/docs/databases.md#change-the-version",
+                "{} is running {id} {current}, and Goshen can't move its data to {} yet. Nothing was changed.\nTo move it yourself, see https://github.com/zhamann/goshen/blob/main/docs/databases.md#change-the-version",
                 config.name,
                 database.version
             );
@@ -179,7 +185,7 @@ fn report_kept_data(config: &Config, databases: &[Database], state: &State) {
     let kept = state.volumes.iter().filter(|volume| {
         !databases
             .iter()
-            .any(|database| database.engine == volume.engine && database.series() == volume.series)
+            .any(|database| database.id == volume.id && database.series() == volume.series)
     });
     for volume in kept {
         println!(
@@ -188,8 +194,21 @@ fn report_kept_data(config: &Config, databases: &[Database], state: &State) {
             config.name,
             volume.size,
             config.name,
-            volume.engine.key(),
+            volume.id.key(),
             volume.series
+        );
+    }
+}
+
+fn report_standalone(config: &Config, databases: &[Database]) {
+    let name = &config.name;
+    for database in databases {
+        println!("\n{name}'s {} is running.", database.id);
+    }
+    if let Some(shareable) = databases.iter().find(|database| database.id.name.is_none()) {
+        println!(
+            "To use it in an app on this server, add this to that app's goshen.toml and deploy it:\n  [{}]\n  from = \"{name}\"",
+            shareable.id.key()
         );
     }
 }
