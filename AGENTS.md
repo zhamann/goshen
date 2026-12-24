@@ -5,7 +5,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 ## How it works
 
 - The program runs on the user's computer and does everything on the server through `ssh`. Nothing of Goshen's stays running there except the proxy, which is Caddy.
-- `src/server/` holds the scripts that run on the server: `inspect.sh` only reads, `setup.sh` prepares a blank server, `release.sh` builds a version and moves visitors to it, and `delete.sh` takes an app off the server.
+- `src/server/` holds the scripts that run on the server: `inspect.sh` and `logs.sh` only read, `setup.sh` prepares a blank server, `release.sh` builds a version and moves visitors to it, and `delete.sh` takes an app off the server.
 - The server keeps no list of apps. Container labels say which app and domain a container belongs to, and `/var/lib/goshen/proxy/sites/<app>.caddy` names the live release, which is the website's container and any workers'. An app with no website has only a comment there. A website, worker or image from another release is a leftover, and `release.sh` removes it.
 - An app is a website, workers, databases or any mix of them. The website and workers run from one image, and an app with only databases has none. `web.image` is sent as a one-line Dockerfile, so the server handles it like any other build.
 - Labels also say which databases an app has. Each one is a container named `goshen-<app>-<engine>` and a volume named `goshen-<app>-<engine>-<series>`. In a named database, `<engine>` is `postgres.<name>`. A series is the versions that can read the same data, and `src/database.rs` defines it. `web.storage` is handled as one more database, named `storage`. Data that no container uses is kept until someone deletes it.
@@ -26,7 +26,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 ## Commands
 
 - `bin/verify` runs every quick check, stopping at the first failure. Run it after a change and read its whole output. It says how to install a tool it's missing. The pre-push hook and CI run it too.
-- `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/source.rs`, `src/init.rs`, `src/connect.rs`, `src/deploy_key.rs`, `src/removal.rs`, `src/delete.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
+- `bin/test-server` starts a throwaway container that acts as a blank Ubuntu 24.04 server and runs the real program against it. `bin/test-server 26.04` does the same on 26.04, and CI runs both. It needs Docker. Run it after changing anything in `src/server/`, `src/remote.rs`, `src/logs.rs`, `src/source.rs`, `src/init.rs`, `src/connect.rs`, `src/deploy_key.rs`, `src/removal.rs`, `src/delete.rs` or `src/deploy.rs`, or the commands in `docs/databases.md`, which it runs.
 - `bin/package` builds the npm package for every platform into `dist/`, using `npm/`. It needs Python and npm. CI installs the result on Linux. GitHub is often short of Macs, so the release workflow tries those after publishing. Install the package CI built on a Mac before a release.
 - `rust-toolchain.toml` pins the compiler for development and CI. `rust-version` in `Cargo.toml` is the oldest Rust that `cargo install goshen` works on. Raise it only when a dependency needs a newer one.
 - `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.

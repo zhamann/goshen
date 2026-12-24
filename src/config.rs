@@ -426,6 +426,12 @@ checked_text!(
 );
 
 checked_text!(
+    Part,
+    is_part,
+    "a part is web, a worker's name or a database, such as postgres"
+);
+
+checked_text!(
     Version,
     is_version,
     "a version is numbers separated by dots, such as 19 or 9.7"
@@ -452,6 +458,10 @@ fn is_name(text: &str) -> bool {
         && text.starts_with(|first: char| first.is_ascii_lowercase())
         && !text.ends_with('-')
         && text.chars().all(is_label_character)
+}
+
+fn is_part(text: &str) -> bool {
+    text.split('.').all(is_name)
 }
 
 fn is_domain(text: &str) -> bool {

@@ -148,6 +148,19 @@ fn init_with_nobody_to_answer_names_the_missing_flag() {
 }
 
 #[test]
+fn logs_needs_a_part_that_could_exist() {
+    let folder = repo(&[("goshen.toml", SETTINGS)]);
+    assert_refused(
+        &goshen(folder.path(), &["logs"], ""),
+        "Can't reach root@203.0.113.10",
+    );
+    assert_refused(
+        &goshen(folder.path(), &["logs", "$(id)"], ""),
+        "a part is web",
+    );
+}
+
+#[test]
 fn deploy_without_a_file_points_to_init() {
     let folder = TempDir::new().unwrap();
     assert_refused(&goshen(folder.path(), &["deploy"], ""), "Run goshen init");

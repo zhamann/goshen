@@ -55,6 +55,16 @@ context = "../.."
 
 The paths in its Dockerfile then start at the top of the repo.
 
+### See what the app is doing
+
+```bash
+goshen logs             # the latest output from the website and workers
+goshen logs emails      # one worker, or web, or a database such as postgres
+goshen logs --follow    # keep showing new output
+```
+
+Each deploy starts new logs.
+
 ### Deploy from GitHub
 
 ```bash

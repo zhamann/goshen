@@ -1,8 +1,8 @@
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use tempfile::TempDir;
 
@@ -103,8 +103,19 @@ impl Server {
         answers: &str,
         variables: &[(&str, &str)],
     ) -> Output {
+        let mut child = self.start_goshen(arguments, app, variables);
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answers.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn start_goshen(&self, arguments: &[&str], app: &App, variables: &[(&str, &str)]) -> Child {
         let path = std::env::var("PATH").unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_goshen"))
+        Command::new(env!("CARGO_BIN_EXE_goshen"))
             .args(arguments)
             .current_dir(&app.folder)
             .env(
@@ -118,14 +129,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
             .unwrap()
-            .write_all(answers.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
     }
 
     fn init(&self, app: &App, answers: &str) -> Output {
@@ -547,7 +551,7 @@ USER nobody
 HEALTHCHECK --interval=1s --retries=1 CMD false
 CMD mkdir -p /tmp/www && cp /version /tmp/www/index.html && ln -s /files /tmp/www/files && exec httpd -f -p \"$PORT\" -h /tmp/www
 ";
-const JOB: &str = "echo $(cat /version) started >> /files/log && sh -c 'trap \"sleep 1; echo $(cat /version) finished >> /files/log; exit\" TERM; while :; do sleep 0.2; done' && true";
+const JOB: &str = "echo working && echo $(cat /version) started >> /files/log && sh -c 'trap \"sleep 1; echo $(cat /version) finished >> /files/log; exit\" TERM; while :; do sleep 0.2; done' && true";
 
 #[test]
 #[ignore = "needs Docker; run it with bin/test-server"]
@@ -585,6 +589,11 @@ fn workers_and_storage_go_live_with_the_website() {
     assert_eq!(server.visit("shop.goshen.internal"), "two");
     assert_eq!(log(), "one started\none finished\ntwo started");
     assert_eq!(running().lines().count(), 2);
+
+    let logs = everything(&server.goshen(&["logs"], &shop, ""));
+    assert!(logs.contains("Z job | working"), "{logs}");
+    let logs = everything(&server.goshen(&["logs", "job"], &shop, ""));
+    assert!(logs.contains("Z working"), "{logs}");
 
     shop.write("version", "three");
     set(stored, "echo no queue; exit 1");
@@ -626,6 +635,20 @@ fn an_app_can_be_workers_alone_or_a_published_image() {
     assert_succeeded(&server.goshen(&["init", "--yes"], &bot, ""));
     assert_succeeded(&server.deploy(&bot, ""));
     assert_eq!(logs(), "one");
+    assert_refused(
+        &server.goshen(&["logs", "web"], &bot, ""),
+        "Choose from: chat.",
+    );
+    let mut following = server.start_goshen(&["logs", "--follow"], &bot, &[]);
+    let mut line = String::new();
+    BufReader::new(following.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.ends_with("Z one\n"), "{line}");
+    assert_eq!(server.shell("pgrep --count --exact docker"), "1");
+    output("pkill", &["-P", &following.id().to_string()]);
+    following.wait().unwrap();
+    server.shell("while pgrep --exact docker; do sleep 0.2; done");
     bot.write("version", "two");
     assert_succeeded(&server.goshen(&["connect"], &bot, ""));
     assert_succeeded(&server.deploy_from_github(&bot));
@@ -743,6 +766,9 @@ fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
     assert_eq!(counts(), "1|1");
     assert_succeeded(&server.deploy(&app, ""));
     assert_eq!(counts(), "2|2");
+
+    let logs = everything(&server.goshen(&["logs", "postgres"], &app, ""));
+    assert!(logs.contains("ready to accept connections"), "{logs}");
 
     let backups = guide_commands("## Back up");
     let backup = backups[0].lines().find(|line| line.contains("postgres"));
@@ -881,6 +907,8 @@ fn apps_share_a_database_and_nothing_else() {
     let started = server.deploy(&analytics, "");
     assert_succeeded(&started);
     assert!(everything(&started).contains("from = \"analytics\""));
+    let logs = everything(&server.goshen(&["logs"], &analytics, ""));
+    assert!(logs.contains("ready to accept connections"), "{logs}");
 
     assert_succeeded(&server.deploy(&shop, ""));
     assert_eq!(server.visit("shop.goshen.internal"), "1");
