@@ -5,7 +5,7 @@
 )
 
 if command -v docker > /dev/null; then
-  if [[ -n $(docker ps --quiet --filter 'name=^goshen-proxy$') ]]; then echo proxy=running; fi
+  docker container inspect --format '{{if .State.Running}}proxy={{.Config.Image}}{{end}}' goshen-proxy 2> /dev/null || true
 
   if [[ -n $(live_release) ]]; then echo "domain=$(live_label domain)"; fi
   for database in $(live_databases); do

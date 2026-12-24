@@ -10,6 +10,7 @@ mod init;
 mod known_servers;
 mod logs;
 mod prompt;
+mod proxy;
 mod remote;
 mod removal;
 mod restore;

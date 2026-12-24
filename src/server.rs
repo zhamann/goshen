@@ -13,7 +13,7 @@ pub const INSPECT: &str = concat!(
 #[derive(Default)]
 pub struct State {
     pub system: String,
-    pub has_proxy: bool,
+    pub proxy: Option<String>,
     pub web_listeners: Vec<String>,
     pub app: Option<LiveApp>,
     pub used: Vec<DatabaseId>,
@@ -78,7 +78,7 @@ pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
     for (key, value) in report.lines().filter_map(|line| line.split_once('=')) {
         match key {
             "system" => value.clone_into(&mut state.system),
-            "proxy" => state.has_proxy = true,
+            "proxy" => state.proxy = Some(value.to_owned()),
             "listener" => state.web_listeners.push(value.to_owned()),
             "domain" => {
                 state.app = Some(LiveApp {

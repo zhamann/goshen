@@ -10,6 +10,7 @@ use crate::database::{Database, DatabaseId};
 use crate::deploy_key::{self, DeployKey};
 use crate::known_servers;
 use crate::prompt::confirm;
+use crate::proxy;
 use crate::remote::{Remote, addresses_of};
 use crate::removal;
 use crate::server::{self, LiveApp, State};
@@ -46,9 +47,9 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     };
 
     let state = server::inspect(&remote, &config.name)?;
-    if !state.has_proxy {
+    let Some(running_proxy) = &state.proxy else {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
-    }
+    };
     if !remote.uses_deploy_key() {
         known_servers::remember(&config.server);
     }
@@ -132,6 +133,9 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         Some(web) => report_website(&config, web, &remote),
         None if config.runs_an_image() => println!("\n{}'s workers are running.", config.name),
         None => report_standalone(&config, &databases),
+    }
+    if !remote.uses_deploy_key() {
+        proxy::update(&remote, &config.name, running_proxy)?;
     }
     let state = server::inspect(&remote, &config.name)?;
     report_kept_data(&config, &databases, &state);

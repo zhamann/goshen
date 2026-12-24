@@ -10,10 +10,15 @@ use crate::config::{Config, Domain, FILE, Name, Server};
 use crate::database::{Engine, Engines};
 use crate::known_servers;
 use crate::prompt::{ask, confirm};
+use crate::proxy;
 use crate::remote::Remote;
 use crate::server::{self, State};
 
-const SETUP: &str = include_str!("server/setup.sh");
+const SETUP: &str = concat!(
+    include_str!("server/common.sh"),
+    include_str!("server/proxy.sh"),
+    include_str!("server/setup.sh")
+);
 
 const SUPPORTED_SYSTEMS: [&str; 2] = ["ubuntu 24.04", "ubuntu 26.04"];
 
@@ -64,10 +69,10 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
     let remote = Remote::new(&config.server);
     println!("Connecting to {}", config.server);
     let state = server::inspect(&remote, &config.name)?;
-    if state.has_proxy {
+    if state.proxy.is_some() {
         println!("{} is already set up.", config.server);
     } else {
-        set_up(&config.server, &remote, &state, agreed)?;
+        set_up(&config, &remote, &state, agreed)?;
     }
     known_servers::remember(&config.server);
     println!("Run goshen deploy to put {} online.", config.name);
@@ -148,7 +153,8 @@ fn suggested_name(folder: &Path) -> Option<String> {
     Name::try_from(name).ok().map(|name| name.to_string())
 }
 
-fn set_up(server: &Server, remote: &Remote, state: &State, agreed: bool) -> Result<()> {
+fn set_up(config: &Config, remote: &Remote, state: &State, agreed: bool) -> Result<()> {
+    let server = &config.server;
     if !SUPPORTED_SYSTEMS.contains(&state.system.as_str()) {
         bail!(
             "{server} runs {}. Goshen works with Ubuntu 24.04 and 26.04.",
@@ -169,7 +175,7 @@ fn set_up(server: &Server, remote: &Remote, state: &State, agreed: bool) -> Resu
     }
     remote.run(
         SETUP,
-        &[],
+        &[config.name.as_str(), proxy::image()],
         "",
         "The server wasn't set up. Fix the problem above and run goshen init again.",
     )
