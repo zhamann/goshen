@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::database::{Database, DatabaseId, Engine, Link};
 
@@ -38,48 +40,125 @@ pub struct Config {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "a [backups] section")]
 pub struct Backups {
     pub bucket: Bucket,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient: Option<Recipient>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "toml::Table", into = "toml::Table")]
+#[derive(Clone, Debug, Serialize)]
+#[serde(into = "toml::Table")]
 pub struct Section {
     unnamed: Option<Origin>,
     named: BTreeMap<Name, Origin>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "Settings")]
 enum Origin {
     Own(Version),
     Shared(Name),
 }
 
-impl TryFrom<toml::Table> for Section {
-    type Error = String;
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    version: Option<Version>,
+    from: Option<Name>,
+}
 
-    fn try_from(table: toml::Table) -> std::result::Result<Self, String> {
-        let mut settings = toml::Table::new();
-        let mut named = BTreeMap::new();
-        for (key, value) in table {
-            match value {
-                toml::Value::Table(settings) => {
-                    named.insert(Name::try_from(key)?, Origin::try_from(settings)?);
-                }
-                value => {
-                    settings.insert(key, value);
-                }
-            }
+impl TryFrom<Settings> for Origin {
+    type Error = &'static str;
+
+    fn try_from(settings: Settings) -> std::result::Result<Self, Self::Error> {
+        match (settings.version, settings.from) {
+            (Some(version), None) => Ok(Self::Own(version)),
+            (None, Some(app)) => Ok(Self::Shared(app)),
+            _ => Err(
+                "a database needs either version, for its own data, or from, to use another app's",
+            ),
         }
-        let unnamed = if settings.is_empty() && !named.is_empty() {
+    }
+}
+
+impl<'de> Deserialize<'de> for Section {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_map(SectionVisitor)
+    }
+}
+
+struct SectionVisitor;
+
+impl<'de> Visitor<'de> for SectionVisitor {
+    type Value = Section;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a section with version or from in it")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut entries: A,
+    ) -> std::result::Result<Section, A::Error> {
+        let mut settings = None;
+        let mut named = BTreeMap::new();
+        while let Some(key) = entries.next_key::<String>()? {
+            entries.next_value_seed(SectionEntry {
+                key,
+                settings: &mut settings,
+                named: &mut named,
+            })?;
+        }
+        let unnamed = if settings.is_none() && !named.is_empty() {
             None
         } else {
-            Some(Origin::try_from(settings)?)
+            let settings = settings.unwrap_or_default();
+            Some(Origin::try_from(settings).map_err(A::Error::custom)?)
         };
-        Ok(Self { unnamed, named })
+        Ok(Section { unnamed, named })
+    }
+}
+
+struct SectionEntry<'a> {
+    key: String,
+    settings: &'a mut Option<Settings>,
+    named: &'a mut BTreeMap<Name, Origin>,
+}
+
+impl<'de> DeserializeSeed<'de> for SectionEntry<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SectionEntry<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("text in quotes")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> std::result::Result<(), E> {
+        let settings = self.settings.get_or_insert_default();
+        match self.key.as_str() {
+            "version" => settings.version = Some(text.parse().map_err(E::custom)?),
+            "from" => settings.from = Some(text.parse().map_err(E::custom)?),
+            key => return Err(E::unknown_field(key, &["version", "from"])),
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, table: A) -> std::result::Result<(), A::Error> {
+        let name = Name::try_from(self.key).map_err(A::Error::custom)?;
+        let origin = Origin::deserialize(MapAccessDeserializer::new(table))?;
+        self.named.insert(name, origin);
+        Ok(())
     }
 }
 
@@ -90,30 +169,6 @@ impl From<Section> for toml::Table {
             table.insert(name.0, toml::Value::Table(origin.into()));
         }
         table
-    }
-}
-
-impl TryFrom<toml::Table> for Origin {
-    type Error = String;
-
-    fn try_from(table: toml::Table) -> std::result::Result<Self, String> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Settings {
-            version: Option<Version>,
-            from: Option<Name>,
-        }
-        let settings: Settings = table
-            .try_into()
-            .map_err(|error: toml::de::Error| error.message().to_owned())?;
-        match (settings.version, settings.from) {
-            (Some(version), None) => Ok(Self::Own(version)),
-            (None, Some(app)) => Ok(Self::Shared(app)),
-            _ => Err(
-                "a database needs either version, for its own data, or from, to use another app's"
-                    .to_owned(),
-            ),
-        }
     }
 }
 
@@ -128,14 +183,18 @@ impl From<Origin> for toml::Table {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "a [sqlite] section")]
 pub struct Sqlite {}
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "a [web] section")]
 pub struct Web {
     pub domain: Domain,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "domain_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub redirects: Vec<Domain>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<Image>,
@@ -143,12 +202,61 @@ pub struct Web {
     pub storage: Option<Storage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "port",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub port: Option<NonZeroU16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub build: BTreeMap<Variable, String>,
+}
+
+fn domain_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Domain>, D::Error> {
+    struct List;
+
+    impl<'de> Visitor<'de> for List {
+        type Value = Vec<Domain>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a list, such as [\"www.myapp.com\"]")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            domains: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(domains))
+        }
+    }
+
+    deserializer.deserialize_seq(List)
+}
+
+fn port<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<NonZeroU16>, D::Error> {
+    struct Port;
+
+    impl Visitor<'_> for Port {
+        type Value = NonZeroU16;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a number from 1 to 65535, without quotes")
+        }
+
+        fn visit_i64<E: de::Error>(self, number: i64) -> std::result::Result<Self::Value, E> {
+            u16::try_from(number)
+                .and_then(NonZeroU16::try_from)
+                .map_err(|_| E::invalid_value(Unexpected::Signed(number), &self))
+        }
+    }
+
+    deserializer.deserialize_i64(Port).map(Some)
 }
 
 impl Web {
@@ -789,6 +897,58 @@ mod tests {
         ] {
             let error = check(databases).unwrap_err();
             assert!(error.contains(reason), "{databases}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_mistake_is_shown_on_its_own_line_in_plain_words() {
+        for (settings, line, reason) in [
+            (
+                r#"port = "3000""#,
+                r#"port = "3000""#,
+                "a number from 1 to 65535",
+            ),
+            ("port = 0", "port = 0", "a number from 1 to 65535"),
+            ("port = 65536", "port = 65536", "a number from 1 to 65535"),
+            (
+                r#"redirects = "a.com""#,
+                r#"redirects = "a.com""#,
+                "expected a list",
+            ),
+            (
+                r#"redirects = ["a"]"#,
+                r#"redirects = ["a"]"#,
+                "a domain is a name",
+            ),
+            ("[postgres]\nversion = 19", "version = 19", "text in quotes"),
+            (
+                "[postgres]\nversion = \"new\"",
+                "version = \"new\"",
+                "a version is numbers",
+            ),
+            (
+                "[redis]\nvresion = \"8\"",
+                "vresion = \"8\"",
+                "unknown field `vresion`",
+            ),
+            (
+                "[redis.old]\nvresion = \"8\"",
+                "vresion = \"8\"",
+                "unknown field `vresion`",
+            ),
+            (
+                "[redis.Old]\nversion = \"8\"",
+                "[redis.Old]",
+                "a name is up to 40",
+            ),
+            ("[postgres]", "[postgres]", "either version"),
+        ] {
+            let text = format!(
+                "name = \"my-app\"\nserver = \"203.0.113.10\"\n[web]\ndomain = \"myapp.com\"\n{settings}"
+            );
+            let error = toml::from_str::<Config>(&text).unwrap_err().to_string();
+            assert!(error.contains(&format!("| {line}\n")), "{line}: {error}");
+            assert!(error.contains(reason), "{line}: {error}");
         }
     }
 
