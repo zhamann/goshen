@@ -7,6 +7,7 @@ use clap::Args;
 use crate::config::{Config, Domain, Storage, Web};
 use crate::database::{Database, DatabaseId};
 use crate::deploy_key::{self, DeployKey};
+use crate::known_servers;
 use crate::prompt::confirm;
 use crate::remote::{Remote, addresses_of};
 use crate::removal;
@@ -44,6 +45,9 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let state = server::inspect(&remote, &config.name)?;
     if !state.has_proxy {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
+    }
+    if !remote.uses_deploy_key() {
+        known_servers::remember(&config.server);
     }
     if let Some(app) = &state.app {
         confirm_move(&config, app)?;

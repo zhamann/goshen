@@ -105,6 +105,13 @@ impl DatabaseId {
             .map_or_else(|| engine.to_owned(), |name| format!("{engine}.{name}"))
     }
 
+    pub fn title(&self, series: &str) -> String {
+        match self.engine {
+            Engine::Storage => "storage".to_owned(),
+            _ => format!("{self} {series}"),
+        }
+    }
+
     pub fn variable(&self) -> Option<String> {
         let variable = self.engine.variable()?;
         Some(self.name.as_ref().map_or_else(

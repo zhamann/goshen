@@ -10,6 +10,7 @@ fn goshen(folder: &Path, arguments: &[&str], answers: &str) -> Output {
         .args(arguments)
         .current_dir(folder)
         .env("PATH", path_with_an_unreachable_server())
+        .env("HOME", folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -158,6 +159,38 @@ fn logs_needs_a_part_that_could_exist() {
         &goshen(folder.path(), &["logs", "$(id)"], ""),
         "a part is web",
     );
+}
+
+#[test]
+fn status_and_logs_say_what_they_need_away_from_an_app() {
+    let folder = TempDir::new().unwrap();
+    let run = |arguments: &[&str]| goshen(folder.path(), arguments, "");
+    assert_refused(&run(&["status"]), "Pass --server");
+    assert_refused(&run(&["logs"]), "Pass --app");
+    assert_refused(&run(&["logs", "--app", "shop"]), "Pass --server");
+    assert_refused(&run(&["logs", "--server", "203.0.113.10"]), "--app");
+
+    let servers = folder.path().join(".config/goshen/servers");
+    fs::create_dir_all(servers.parent().unwrap()).unwrap();
+    fs::write(&servers, "203.0.113.10\nubuntu@203.0.113.20\n").unwrap();
+    let status = run(&["status"]);
+    for reason in [
+        "Can't reach root@203.0.113.10",
+        "Can't reach ubuntu@203.0.113.20",
+        "Couldn't show 2 of 2 servers",
+    ] {
+        assert_refused(&status, reason);
+    }
+    assert_refused(
+        &run(&["logs", "--app", "shop"]),
+        "isn't on any server Goshen could reach",
+    );
+    let chosen = run(&["status", "--server", "203.0.113.30"]);
+    assert_refused(&chosen, "Can't reach root@203.0.113.30");
+    assert!(!String::from_utf8_lossy(&chosen.stderr).contains("203.0.113.10"));
+
+    fs::write(&servers, "-oProxyCommand=x\n").unwrap();
+    assert_refused(&run(&["status"]), "servers has a mistake");
 }
 
 #[test]
