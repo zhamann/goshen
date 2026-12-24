@@ -73,6 +73,26 @@ impl Remote {
         Ok(())
     }
 
+    pub fn show(&self, script: &str, arguments: &[&str]) -> Result<()> {
+        let mut child = self
+            .ssh(script, arguments)
+            .stdin(Stdio::piped())
+            .spawn()
+            .context("Can't run ssh")?;
+        let open_until_done = child.stdin.take();
+        let status = child.wait()?;
+        drop(open_until_done);
+        match status.code() {
+            Some(0) => Ok(()),
+            Some(255) => bail!(
+                "Can't reach {} over SSH. Check the server address in goshen.toml, and that ssh {} works.",
+                self.destination,
+                self.destination
+            ),
+            _ => bail!("The app's output couldn't be shown."),
+        }
+    }
+
     pub fn release(
         &self,
         app: &Name,
