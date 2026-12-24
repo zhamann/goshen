@@ -165,5 +165,9 @@ fn set_up(server: &Server, remote: &Remote, state: &State, agreed: bool) -> Resu
     if !agreed && !confirm(&question, "Pass --yes once the server's owner agrees.")? {
         bail!("The server wasn't changed. Run goshen init again when you're ready.");
     }
-    remote.run(SETUP)
+    remote.run(
+        SETUP,
+        &[],
+        "The server wasn't set up. Fix the problem above and run goshen init again.",
+    )
 }

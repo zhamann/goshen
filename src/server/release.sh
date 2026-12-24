@@ -17,28 +17,10 @@ container=goshen-$name-$release
 work=''
 paused=()
 
-step() { printf '==> %s\n' "$*"; }
-
 fail() {
   printf '\n%s\n' "$*" >&2
   if [[ -n $(live_release) ]]; then echo "$name's live version stays as it was." >&2; fi
   exit 1
-}
-
-remove_leftovers() {
-  local live candidate tag leftovers=()
-  live=$(live_release)
-  while read -r candidate; do
-    is_part_of "$candidate" "$live" || leftovers+=("$candidate")
-  done < <(released_containers)
-  if [[ ${#leftovers[@]} -gt 0 ]]; then
-    docker stop "${leftovers[@]}" > /dev/null
-    docker rm "${leftovers[@]}" > /dev/null
-  fi
-  while read -r tag; do
-    [[ $tag != "$live" ]] || continue
-    docker image rm "goshen/$name:$tag" > /dev/null
-  done < <(docker image ls --filter "reference=goshen/$name" --format '{{.Tag}}')
 }
 
 clean_up() {
@@ -50,14 +32,7 @@ clean_up() {
 
 wants() { grep -q "^$1 " <<< "$databases"; }
 
-exec 9> "$root/deploy.lock"
-flock --nonblock 9 || {
-  step 'Waiting for another deploy to finish'
-  flock --timeout 900 9 || {
-    echo 'Another deploy is still running on this server. Try again when it finishes.' >&2
-    exit 1
-  }
-}
+take_turn
 trap clean_up EXIT
 remove_leftovers
 

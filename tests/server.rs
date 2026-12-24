@@ -650,6 +650,69 @@ fn an_app_can_be_workers_alone_or_a_published_image() {
     assert_refused(&server.deploy(&bot, "n\n"), "take its website down");
 }
 
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
+    let server = Server::start();
+    let app = App::counter(POSTGRES_19);
+    app.write(".env.production", "SECRET=kept\n");
+    let neighbor = App::new("counter-two", "two.goshen.internal");
+    let delete = |answers: &str| server.goshen(&["delete"], &app, answers);
+    let left = |command: &str| server.shell(&format!("{command} | grep counter || true"));
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+    assert_refused(&delete(""), "nothing to delete");
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_succeeded(&server.deploy(&neighbor, ""));
+    assert_succeeded(&server.goshen(&["connect"], &app, ""));
+    let secret = server.secret();
+    assert_succeeded(&server.goshen(&["connect"], &neighbor, ""));
+
+    for (answers, reason) in [
+        ("", "Pass --keep-data"),
+        ("cancel\n", "Nothing was changed"),
+        ("delete\nconter\n", "nothing was changed"),
+    ] {
+        assert_refused(&delete(answers), reason);
+    }
+    assert_eq!(server.visit("counter.goshen.internal"), "1");
+
+    let kept = delete("keep\n");
+    assert_succeeded(&kept);
+    assert!(everything(&kept).contains("deploy key no longer works"));
+    assert_refused(
+        &server.goshen_with(&["deploy"], &app, "", &[("GOSHEN_DEPLOY_KEY", &secret)]),
+        "can't be sent with",
+    );
+    let containers = "docker ps --all --format '{{.Names}}'";
+    assert_eq!(left(containers).lines().count(), 1);
+    assert_eq!(
+        left("docker network ls --format '{{.Name}}'"),
+        "goshen-counter-two"
+    );
+    assert_eq!(
+        left("cat /home/admin/.ssh/authorized_keys").lines().count(),
+        1
+    );
+    assert_eq!(server.visit("two.goshen.internal"), "one|");
+
+    fs::remove_file(app.folder.join(".env.production")).unwrap();
+    assert_refused(
+        &server.goshen_with(&["deploy"], &app, "", &[("GOSHEN_DEPLOY_KEY", &secret)]),
+        "Can't deploy to",
+    );
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(server.visit("counter.goshen.internal"), "2");
+    assert_succeeded(&delete("delete\ncounter\n"));
+    assert_eq!(left("docker volume ls --quiet"), "");
+    assert_eq!(
+        left("docker image ls --format '{{.Repository}}'"),
+        "goshen/counter-two"
+    );
+    assert_eq!(left("ls /var/lib/goshen/apps"), "counter-two");
+    assert_eq!(server.visit("two.goshen.internal"), "one|");
+    assert_refused(&delete(""), "nothing to delete");
+}
+
 fn trapped_archive(trap: &str) -> Vec<u8> {
     let folder = TempDir::new().unwrap();
     let script = format!(
@@ -888,6 +951,18 @@ fn apps_share_a_database_and_nothing_else() {
     assert_succeeded(&server.deploy(&shop_alone, ""));
     assert_eq!(server.visit("shop.goshen.internal"), "none");
     assert_eq!(networks(), "goshen-admin goshen-analytics goshen-blog");
+
+    let refused = server.goshen(&["delete", "--keep-data"], &analytics, "");
+    assert_refused(&refused, "uses analytics's Postgres");
+    assert_succeeded(&server.goshen(&["delete"], &blog, "y\n"));
+    assert_succeeded(&server.goshen(&["delete", "--keep-data"], &admin, ""));
+    assert_eq!(networks(), "goshen-analytics");
+    assert_succeeded(&server.goshen(&["delete"], &analytics, "delete\nanalytics\n"));
+    assert_eq!(
+        server.shell("docker volume ls --quiet --filter label=goshen.app"),
+        "goshen-admin-redis.cache-8"
+    );
+    assert_eq!(server.visit("shop.goshen.internal"), "none");
 }
 
 fn guide_commands(heading: &str) -> Vec<String> {

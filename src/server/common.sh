@@ -45,6 +45,8 @@ live_databases() {
   fi
 }
 
+shared_container() { echo "goshen-$2-$(engine_of "$1")"; }
+
 apps_using() {
   local app links link
   docker ps --all --filter label=goshen.links --format '{{.Label "goshen.app"}} {{.Label "goshen.links"}}' |

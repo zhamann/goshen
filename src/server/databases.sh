@@ -126,8 +126,6 @@ connect_database() {
   esac
 }
 
-shared_container() { echo "goshen-$2-$(engine_of "$1")"; }
-
 connect_shared() {
   local database=$1 app=$2 container series
   container=$(shared_container "$database" "$app")
@@ -150,21 +148,6 @@ join_shared() {
   container=$(shared_container "$1" "$2")
   [[ -n $(docker ps --quiet --filter "network=$network" --filter "name=^$container\$") ]] ||
     docker network connect "$network" "$container"
-}
-
-leave_unlinked() {
-  local links link database container linked=' '
-  links=$(live_label links)
-  for link in $links; do
-    database=${link%=*}
-    linked+="$(shared_container "$database" "${link#*=}") "
-  done
-  docker ps --all --filter "network=$network" --filter label=goshen.role=database \
-    --format '{{.Names}} {{.Label "goshen.app"}}' |
-    while read -r container app; do
-      [[ $app == "$name" || $linked == *" $container "* ]] ||
-        docker network disconnect "$network" "$container"
-    done
 }
 
 prepare_folder() {

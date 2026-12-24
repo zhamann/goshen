@@ -16,6 +16,7 @@ use crate::source::{SECRETS, Source};
 pub const RELEASE: &str = concat!(
     include_str!("server/common.sh"),
     include_str!("server/databases.sh"),
+    include_str!("server/changes.sh"),
     include_str!("server/release.sh")
 );
 
