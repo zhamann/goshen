@@ -1,16 +1,3 @@
-step() { printf '==> %s\n' "$*"; }
-
-take_turn() {
-  exec 9> "$root/deploy.lock"
-  flock --nonblock 9 || {
-    step 'Waiting for another deploy to finish'
-    flock --timeout 900 9 || {
-      echo 'Another deploy is still running on this server. Try again when it finishes.' >&2
-      exit 1
-    }
-  }
-}
-
 remove_leftovers() {
   local live candidate tag leftovers=()
   live=$(live_release)

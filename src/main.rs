@@ -1,3 +1,4 @@
+mod backup;
 mod config;
 mod connect;
 mod database;
@@ -10,6 +11,7 @@ mod logs;
 mod prompt;
 mod remote;
 mod removal;
+mod restore;
 mod server;
 mod source;
 
@@ -34,6 +36,10 @@ enum Command {
     Deploy(deploy::Options),
     /// Show the app's latest output
     Logs(logs::Options),
+    /// Back up the app's databases and storage now
+    Backup,
+    /// Put the app's data back from a backup
+    Restore(restore::Options),
     /// Take the app off the server
     Delete(delete::Options),
     /// Deploy on every push to the repo's main branch, using GitHub Actions
@@ -56,6 +62,8 @@ fn run(command: Command) -> Result<()> {
         Command::Init(answers) => init::run(&folder, answers),
         Command::Deploy(options) => deploy::run(&folder, &options),
         Command::Logs(options) => logs::run(&folder, &options),
+        Command::Backup => backup::run(&folder),
+        Command::Restore(options) => restore::run(&folder, &options),
         Command::Delete(options) => delete::run(&folder, &options),
         Command::Connect => connect::run(&folder),
     }

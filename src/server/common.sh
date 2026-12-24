@@ -5,6 +5,19 @@ name=$1
 root=/var/lib/goshen
 site=$root/proxy/sites/$name.caddy
 
+step() { printf '==> %s\n' "$*"; }
+
+take_turn() {
+  exec 9> "$root/deploy.lock"
+  flock --nonblock 9 || {
+    step 'Waiting for another deploy or backup to finish'
+    flock --timeout 900 9 || {
+      echo 'Another deploy or backup is still running on this server. Try again when it finishes.' >&2
+      exit 1
+    }
+  }
+}
+
 live_release() {
   if [[ -f $site ]]; then sed -n "/.*goshen-$name-\([0-9]\{14\}\).*/{s//\1/p;q}" "$site"; fi
 }
@@ -21,6 +34,10 @@ released_containers() {
 }
 
 engine_of() { echo "${1%%.*}"; }
+
+volume_of() { echo "goshen-$name-$1-$2"; }
+
+password_file() { echo "$root/apps/$1/$2-$3.password"; }
 
 live_containers() {
   local release container

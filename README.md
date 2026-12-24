@@ -134,6 +134,8 @@ To update it, change the version and deploy again. Goshen runs one image per app
 | `web.migrate` | A command to run before each new version goes live, such as a database migration. If it fails, the old version stays up. |
 | `web.build` | Values the Dockerfile takes as `ARG`s. |
 | `workers` | The name and command of each worker. |
+| `backups.bucket` | Where to send nightly backups. |
+| `backups.recipient` | An [age](https://age-encryption.org) public key to encrypt backups with. |
 
 Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment variable.
 
@@ -188,6 +190,10 @@ from = "shop"
 
 The app gets the same `DATABASE_URL` as if the database were its own. It can read and change everything in it, but it can't reach the other app. Only an app's unnamed database can be shared, and Goshen won't remove it while another app uses it. If the app deploys from GitHub, run the first deploy with a new `from` on your computer, because its key can't give it access.
 
+### Remove a database or change its version
+
+[Managing databases and storage](docs/databases.md) has the steps.
+
 ### A database on its own
 
 A database doesn't need an app. Put a `goshen.toml` with only a database in any folder, and run `goshen deploy` there:
@@ -208,7 +214,22 @@ Files your app saves are lost on the next deploy, unless they're in the folder t
 
 ## Backups
 
-**Goshen doesn't back up your databases or storage.** [Managing databases and storage](docs/databases.md) has the backup commands, and covers removing a database or changing its version.
+Goshen can copy your databases and storage to Cloudflare R2, Amazon S3, Backblaze B2 or similar every night. It's off until you name a bucket in `goshen.toml`:
+
+```toml
+[backups]
+bucket = "https://s3.us-east-1.amazonaws.com/my-backups"
+```
+
+Put the bucket's key in `.env.backups`, add that file to `.gitignore` and deploy.
+
+```bash
+goshen backup                   # make a backup now
+goshen restore                  # choose a backup and put its data back
+goshen restore latest --test    # check that a backup works, without changing anything
+```
+
+[Backups](docs/backups.md) covers keys, encryption, deleting old copies and moving to a new server.
 
 ## License
 

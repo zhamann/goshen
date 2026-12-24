@@ -32,6 +32,16 @@ pub struct Config {
     pub sqlite: Option<Sqlite>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redis: Option<Section>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backups: Option<Backups>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backups {
+    pub bucket: Bucket,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<Recipient>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -211,6 +221,7 @@ impl Config {
             mysql: versioned(Engine::Mysql),
             sqlite: engines.contains(&Engine::Sqlite).then_some(Sqlite {}),
             redis: versioned(Engine::Redis),
+            backups: None,
         };
         config.check()?;
         Ok(config)
@@ -235,7 +246,19 @@ impl Config {
         {
             bail!("[sqlite] already keeps {SQLITE_FOLDER}, so remove storage under [web].");
         }
-        self.check_databases()
+        self.check_databases()?;
+        if self.backups.is_some()
+            && !self
+                .databases()
+                .iter()
+                .any(|database| database.id.engine.is_backed_up())
+        {
+            bail!(
+                "{FILE} has [backups], but nothing of {}'s to back up. Goshen backs up Postgres, MySQL, SQLite and storage that belong to the app.",
+                self.name
+            );
+        }
+        Ok(())
     }
 
     fn check_databases(&self) -> Result<()> {
@@ -443,6 +466,42 @@ checked_text!(
     "a variable's name is letters, numbers and underscores, and doesn't start with a number"
 );
 
+checked_text!(
+    Bucket,
+    is_bucket,
+    "a bucket is its storage service's address and its name, such as https://s3.us-east-1.amazonaws.com/my-backups"
+);
+
+checked_text!(
+    Recipient,
+    is_recipient,
+    "a recipient is an age public key, which starts with age1"
+);
+
+impl Bucket {
+    pub fn endpoint_and_name(&self) -> (&str, &str) {
+        self.0.rsplit_once('/').unwrap_or_default()
+    }
+
+    pub fn provider_and_region(&self) -> (&'static str, &str) {
+        let (endpoint, _) = self.endpoint_and_name();
+        let (_, host) = endpoint.split_once("://").unwrap_or_default();
+        if host.ends_with(".r2.cloudflarestorage.com") {
+            return ("Cloudflare", "auto");
+        }
+        let provider = if host.contains(".amazonaws.com") {
+            "AWS"
+        } else {
+            "Other"
+        };
+        let region = match host.split('.').collect::<Vec<_>>()[..] {
+            ["s3", region, _, _, ..] => region,
+            _ => "us-east-1",
+        };
+        (provider, region)
+    }
+}
+
 impl Server {
     pub fn ssh_destination(&self) -> String {
         if self.0.contains('@') {
@@ -481,6 +540,32 @@ fn is_image(text: &str) -> bool {
         && text
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || "._/:@-".contains(character))
+}
+
+fn is_bucket(text: &str) -> bool {
+    let address = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"));
+    let Some((host, bucket)) = address.and_then(|address| address.split_once('/')) else {
+        return false;
+    };
+    let (host, port) = host.split_once(':').unwrap_or((host, "443"));
+    is_domain(host)
+        && port.parse::<NonZeroU16>().is_ok()
+        && (3..=63).contains(&bucket.len())
+        && bucket.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && bucket
+            .chars()
+            .all(|character| is_label_character(character) || character == '.')
+}
+
+fn is_recipient(text: &str) -> bool {
+    text.strip_prefix("age1").is_some_and(|key| {
+        !key.is_empty()
+            && key
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+    })
 }
 
 fn is_storage(text: &str) -> bool {
@@ -588,6 +673,64 @@ mod tests {
         }
         for path in ["", "/", "data", "/data/", "/a/../..", "/data:ro", "/a b"] {
             assert!(!is_storage(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn buckets_from_every_service_are_reached_in_their_own_region() {
+        for (bucket, endpoint, provider, region) in [
+            (
+                "https://0a1b.r2.cloudflarestorage.com/my-backups",
+                "https://0a1b.r2.cloudflarestorage.com",
+                "Cloudflare",
+                "auto",
+            ),
+            (
+                "https://0a1b.eu.r2.cloudflarestorage.com/my-backups",
+                "https://0a1b.eu.r2.cloudflarestorage.com",
+                "Cloudflare",
+                "auto",
+            ),
+            (
+                "https://s3.eu-west-2.amazonaws.com/my-backups",
+                "https://s3.eu-west-2.amazonaws.com",
+                "AWS",
+                "eu-west-2",
+            ),
+            (
+                "https://s3.amazonaws.com/my-backups",
+                "https://s3.amazonaws.com",
+                "AWS",
+                "us-east-1",
+            ),
+            (
+                "https://s3.us-west-004.backblazeb2.com/my-backups",
+                "https://s3.us-west-004.backblazeb2.com",
+                "Other",
+                "us-west-004",
+            ),
+            (
+                "http://203.0.113.10:9000/my-backups",
+                "http://203.0.113.10:9000",
+                "Other",
+                "us-east-1",
+            ),
+        ] {
+            let bucket: Bucket = bucket.parse().unwrap();
+            assert_eq!(bucket.endpoint_and_name(), (endpoint, "my-backups"));
+            assert_eq!(bucket.provider_and_region(), (provider, region));
+        }
+        for bucket in [
+            "my-backups",
+            "s3://my-backups",
+            "https://s3.eu-west-2.amazonaws.com",
+            "https://s3.eu-west-2.amazonaws.com/",
+            "https://s3.eu-west-2.amazonaws.com/my-backups/shop",
+            "https://key:secret@s3.eu-west-2.amazonaws.com/my-backups",
+            "https://s3.eu-west-2.amazonaws.com/my backups",
+            "https://s3.eu-west-2.amazonaws.com/..",
+        ] {
+            assert!(!is_bucket(bucket), "{bucket}");
         }
     }
 

@@ -310,3 +310,48 @@ fn deploy_refuses_a_domain_that_redirects_to_itself() {
         "myapp.com is listed twice",
     );
 }
+
+#[test]
+fn backups_need_something_to_copy_and_a_key_git_ignores() {
+    let bucket = "[backups]\nbucket = \"https://s3.us-east-1.amazonaws.com/my-backups\"\n";
+    let refuse = |settings: &str, ignored: &str, key: &str, reason: &str| {
+        let folder = repo(&[
+            ("goshen.toml", &format!("{SETTINGS}\n{settings}")),
+            ("Dockerfile", ""),
+            (".gitignore", ignored),
+            (".env.backups", key),
+        ]);
+        for command in ["backup", "deploy"] {
+            assert_refused(&goshen(folder.path(), &[command], ""), reason);
+        }
+    };
+    let key = "ACCESS_KEY_ID=a\nSECRET_ACCESS_KEY=b\n";
+    let sqlite = format!("[sqlite]\n{bucket}");
+    refuse(&sqlite, ".env*", key, "Can't reach root@203.0.113.10");
+    refuse(&sqlite, "", key, "Git doesn't ignore .env.backups");
+    refuse(
+        &sqlite,
+        ".env*",
+        "ACCESS_KEY_ID=a",
+        "needs SECRET_ACCESS_KEY",
+    );
+    refuse(&sqlite, ".env*", "KEY=a", "sets KEY, but it's only for");
+    for nothing in [
+        "",
+        "[redis]\nversion = \"8\"\n",
+        "[postgres]\nfrom = \"shop\"\n",
+    ] {
+        refuse(
+            &format!("{nothing}{bucket}"),
+            ".env*",
+            key,
+            "nothing of my-app's to back up",
+        );
+    }
+    refuse(
+        "[sqlite]\n[backups]\nbucket = \"my-backups\"\n",
+        ".env*",
+        key,
+        "a bucket is its storage service's address",
+    );
+}

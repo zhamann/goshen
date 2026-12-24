@@ -1,7 +1,3 @@
-volume_of() { echo "goshen-$name-$1-$2"; }
-
-password_file() { echo "$root/apps/$1/$2-$3.password"; }
-
 host_of() { echo "${1/./-}"; }
 
 start_database() {

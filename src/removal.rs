@@ -66,23 +66,24 @@ pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<
             let fate = if keep_data {
                 Fate::Keep
             } else {
-                ask_about(config, volume)?
+                ask_about(config, state, volume)?
             };
             Ok(Removal { volume, fate })
         })
         .collect()
 }
 
-fn ask_about(config: &Config, volume: &Volume) -> Result<Fate> {
+fn ask_about(config: &Config, state: &State, volume: &Volume) -> Result<Fate> {
     const UNATTENDED: &str = "Pass --keep-data to stop the database and keep its data, or run goshen deploy in a terminal to choose. Nothing was changed.";
     let Volume { id, size, .. } = volume;
     let title = volume.title();
     let name = &config.name;
     eprintln!(
-        "{FILE} no longer has {id}. {name}'s {title} data takes up {size}, and Goshen has no backup of it.
+        "{FILE} no longer has {id}. {name}'s {title} data takes up {size}. {}
   keep    Stop using it but leave the data on the server. Put {id} back in {FILE} to reconnect it.
   delete  Delete the data for good.
-  cancel  Change nothing."
+  cancel  Change nothing.",
+        state.backup_of(id)
     );
     choose(name, &format!("{id} data"), UNATTENDED)
 }
@@ -92,15 +93,16 @@ pub fn choose(name: &Name, data: &str, unattended: &str) -> Result<Fate> {
         Choice::Keep => Ok(Fate::Keep),
         Choice::Cancel => bail!("Nothing was changed."),
         Choice::Delete => {
-            let typed: String = ask(
-                &format!("Type {name} to delete its {data} for good"),
-                None,
-                unattended,
-            )?;
-            if typed != name.as_str() {
-                bail!("That isn't {name}, so nothing was changed.");
-            }
+            confirm_by_name(name, &format!("delete its {data} for good"), unattended)?;
             Ok(Fate::Delete)
         }
     }
+}
+
+pub fn confirm_by_name(name: &Name, change: &str, unattended: &str) -> Result<()> {
+    let typed: String = ask(&format!("Type {name} to {change}"), None, unattended)?;
+    if typed != name.as_str() {
+        bail!("That isn't {name}, so nothing was changed.");
+    }
+    Ok(())
 }

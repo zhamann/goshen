@@ -993,6 +993,305 @@ fn apps_share_a_database_and_nothing_else() {
     assert_eq!(server.visit("shop.goshen.internal"), "none");
 }
 
+const BACKUP_KEY: &str = "ACCESS_KEY_ID=backups\nSECRET_ACCESS_KEY='s3 $ecret'\n";
+
+struct Bucket {
+    container: String,
+    url: String,
+}
+
+impl Bucket {
+    fn start() -> Self {
+        let container = output(
+            "docker",
+            &[
+                "run",
+                "--detach",
+                "--network",
+                "goshen-test",
+                "goshen-test-bucket",
+            ],
+        );
+        let address = output(
+            "docker",
+            &[
+                "inspect",
+                "--format",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                &container,
+            ],
+        );
+        let bucket = Self {
+            container,
+            url: format!("http://{address}:9000/copies"),
+        };
+        bucket.shell("until nc -z 127.0.0.1 9000; do sleep 0.1; done");
+        bucket
+    }
+
+    fn shell(&self, script: &str) -> String {
+        output(
+            "docker",
+            &[
+                "exec",
+                &self.container,
+                "timeout",
+                "20",
+                "sh",
+                "-ec",
+                script,
+            ],
+        )
+    }
+
+    fn copies(&self) -> Vec<String> {
+        self.shell("ls /srv/copies/counter")
+            .lines()
+            .map(|file| file.split('.').next().unwrap().to_owned())
+            .collect()
+    }
+
+    fn put_copy(&self, moment: &str, script: &str) {
+        self.shell(&format!(
+            "mkdir /tmp/copy; cd /tmp/copy; {script}; tar -cf /srv/copies/counter/{moment}.tar *; rm -r /tmp/copy"
+        ));
+    }
+
+    fn settings(&self) -> String {
+        format!("[backups]\nbucket = \"{}\"\n", self.url)
+    }
+}
+
+impl Drop for Bucket {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "--force", "--volumes", &self.container])
+            .output();
+    }
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn backups_run_by_themselves_until_someone_turns_them_off() {
+    let server = Server::start();
+    let bucket = Bucket::start();
+    let app = App::counter(REDIS);
+    let counts = || server.visit("counter.goshen.internal");
+    let backup = || server.goshen(&["backup"], &app, "");
+    let timer = || server.shell("systemctl is-enabled goshen-backup@counter.timer || true");
+    let off = format!("{POSTGRES_19}{REDIS}");
+    let on = format!("{off}{}", bucket.settings());
+    app.set_databases(&off);
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+    assert_refused(&backup(), "has no [backups]");
+    app.set_databases(&on);
+    assert_refused(&backup(), "Run goshen deploy first");
+    assert_refused(&server.deploy(&app, ""), "Backups need a key");
+    app.write(
+        ".env.backups",
+        "ACCESS_KEY_ID=backups\nSECRET_ACCESS_KEY=wrong\n",
+    );
+    let refused = server.deploy(&app, "");
+    assert_refused(&refused, "live, but its backups aren't working");
+    assert!(!everything(&refused).contains("wrong"));
+    assert_eq!(counts(), "1|1");
+    assert_ne!(timer(), "enabled");
+    assert_succeeded(&server.goshen(&["delete", "--keep-data"], &app, ""));
+
+    app.write(".env.backups", BACKUP_KEY);
+    let deployed = server.deploy(&app, "");
+    assert_succeeded(&deployed);
+    assert!(everything(&deployed).contains("now backed up every night"));
+    assert!(everything(&deployed).contains("Leaving out redis"));
+    assert_eq!(timer(), "enabled");
+    assert_eq!(bucket.copies().len(), 1);
+    fs::remove_file(app.folder.join(".env.backups")).unwrap();
+    server.shell("systemctl start goshen-backup@counter.service");
+    assert_eq!(bucket.copies().len(), 2);
+    assert_eq!(
+        server.shell("find /var/lib/goshen -path '*backups/work*'"),
+        ""
+    );
+
+    assert_succeeded(&server.goshen(&["connect"], &app, ""));
+    app.set_databases(&off);
+    assert_refused(
+        &server.deploy_from_github(&app),
+        "can't change counter's backups",
+    );
+    assert_eq!(counts(), "2|2");
+    bucket.shell("mv /srv/copies /srv/away");
+    server.shell("! systemctl start goshen-backup@counter.service 2> /dev/null");
+    bucket.shell("mv /srv/away /srv/copies");
+    app.set_databases(&on);
+    let warned = server.deploy_from_github(&app);
+    assert_succeeded(&warned);
+    assert!(everything(&warned).contains("last nightly backup failed"));
+    let retried = server.deploy(&app, "");
+    assert_succeeded(&retried);
+    assert!(everything(&retried).contains("Backed up counter"));
+
+    app.set_databases(&off);
+    let stopped = server.deploy(&app, "");
+    assert_succeeded(&stopped);
+    assert!(everything(&stopped).contains("no longer backed up"));
+    assert!(!everything(&stopped).contains("backup failed"));
+    assert_ne!(timer(), "enabled");
+    assert_eq!(bucket.copies().len(), 3);
+    assert_eq!(
+        server.shell("ls -d /var/lib/goshen/apps/counter/backups || true"),
+        ""
+    );
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn only_a_person_can_replace_data_and_only_with_a_copy_that_loads() {
+    let server = Server::start();
+    let bucket = Bucket::start();
+    let app = App::counter(POSTGRES_19);
+    let counts = || server.visit("counter.goshen.internal");
+    let restore = |arguments: &[&str], answers: &str| {
+        server.goshen(&[&["restore"], arguments].concat(), &app, answers)
+    };
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+    app.set_databases(&format!("{POSTGRES_19}{}", bucket.settings()));
+    app.write(".env.backups", BACKUP_KEY);
+    assert_succeeded(&server.deploy(&app, ""));
+    let first = bucket.copies()[0].clone();
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "2");
+
+    let tested = restore(&["latest", "--test"], "");
+    assert_succeeded(&tested);
+    assert!(everything(&tested).contains("postgres loads. Tables: 1"));
+    bucket.put_copy("2020-01-01T00-00-00Z", "echo x > postgres.dump");
+    bucket.put_copy(
+        "2020-01-02T00-00-00Z",
+        "touch complete; echo x > postgres.dump",
+    );
+    for (arguments, answers, reason) in [
+        (&["2020-01-03T00-00-00Z"][..], "", "no backup called"),
+        (&[], "", "Pass a backup's name"),
+        (&["latest"], "", "takes a person"),
+        (&["latest"], "conter\n", "nothing was changed"),
+        (&["2020-01-01T00-00-00Z"], "counter\n", "isn't a whole copy"),
+        (
+            &["2020-01-02T00-00-00Z"],
+            "counter\n",
+            "doesn't load, so nothing was changed",
+        ),
+    ] {
+        assert_refused(&restore(arguments, answers), reason);
+    }
+    assert_eq!(counts(), "2");
+    let databases = || {
+        server.shell("docker exec goshen-counter-postgres psql --username app --tuples-only --no-align --command \"SELECT datname FROM pg_database WHERE datname LIKE 'app%'\"")
+    };
+    assert_eq!(databases(), "app");
+    server.shell("docker exec goshen-counter-postgres psql --username app --command 'INSERT INTO starts VALUES (1), (1), (1)'");
+    assert_succeeded(&restore(&[], &format!("{first}\ncounter\n")));
+    assert_eq!(counts(), "2");
+    assert_eq!(databases(), "app");
+
+    let identity = server.files.path().join("identity");
+    let key = server.shell("docker run --rm goshen-backups:1 age-keygen 2> /dev/null");
+    fs::write(&identity, &key).unwrap();
+    let (_, recipient) = key.split_once("public key: ").unwrap();
+    let recipient = recipient.lines().next().unwrap();
+    app.set_databases(&format!(
+        "{POSTGRES_19}{}recipient = \"{recipient}\"\n",
+        bucket.settings()
+    ));
+    assert_succeeded(&server.goshen(&["backup"], &app, ""));
+    assert!(bucket.shell("head -c 21 /srv/copies/counter/*.age") == "age-encryption.org/v1");
+    assert_refused(&restore(&["latest", "--test"], ""), "Pass --identity");
+    let unlock = ["latest", "--identity", identity.to_str().unwrap()];
+    assert_succeeded(&restore(&[&unlock[..], &["--test"]].concat(), ""));
+    assert_succeeded(&restore(&unlock, "counter\n"));
+    assert_eq!(counts(), "3");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn files_and_mysql_come_back_exactly_as_they_were() {
+    let server = Server::start();
+    let bucket = Bucket::start();
+    let app = App::counter("");
+    let counts = || server.visit("counter.goshen.internal");
+    let run = |script: &str| {
+        let script = script.replace('\'', r"'\''");
+        server.shell(&format!(
+            "docker exec $(docker ps --quiet --filter label=goshen.app=counter --filter label=goshen.role=web) sh -ec '{script}'"
+        ))
+    };
+    assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
+    let backups = bucket.settings();
+    app.write(".env.backups", BACKUP_KEY);
+    app.set(
+        "migrate = \"sh /count migrate\"\nstorage = \"/files\"",
+        &format!("[mysql]\nversion = \"9.7\"\n{backups}"),
+    );
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "1");
+
+    run(
+        "cd /files && mkdir -m 750 'a b' && echo cat > \"a b/it's \\\"one\\\"
+.txt\" && ln -s /etc/shadow link && echo 'SQLite format 3 is a file format' > note && touch .hidden",
+    );
+    run(
+        "cd /files && sqlite3 'a b/live.db' 'PRAGMA journal_mode = wal; CREATE TABLE sales (id INT); INSERT INTO sales VALUES (7)' > /dev/null && (sleep 1000 | sqlite3 'a b/live.db' -cmd 'INSERT INTO sales VALUES (8); SELECT * FROM sales' > /dev/null 2>&1 &) && until [ -s 'a b/live.db-wal' ]; do sleep 0.1; done",
+    );
+    let files = || {
+        run(
+            "cd /files && find . ! -name '*-wal' ! -name '*-shm' ! -name live.db -exec stat -c '%n %U %a %F' {} + | sort && cat note a*/it* && sqlite3 'a b/live.db' 'SELECT sum(id) FROM sales'",
+        )
+    };
+    let before = files();
+    assert!(before.ends_with("cat\n15"), "{before}");
+    let saved = server.goshen(&["backup"], &app, "");
+    assert_succeeded(&saved);
+    assert!(everything(&saved).contains("can't read ./note, so it's copied as it is"));
+
+    run("cd /files && rm -r 'a b' note && echo new > new");
+    assert_succeeded(&server.deploy(&app, ""));
+    assert_eq!(counts(), "2");
+    let tested = server.goshen(&["restore", "latest", "--test"], &app, "");
+    assert_succeeded(&tested);
+    assert!(everything(&tested).contains("mysql loads. Tables: 1"));
+    assert_eq!(run("cat /files/new"), "new");
+    assert_succeeded(&server.goshen(&["restore", "latest"], &app, "counter\n"));
+    assert_eq!(counts(), "2");
+    assert_eq!(files(), before);
+
+    app.set(
+        "migrate = \"sh /count migrate\"",
+        &format!("[sqlite]\n{backups}"),
+    );
+    let asked = server.deploy(&app, "");
+    assert_refused(&asked, "Pass --keep-data");
+    assert!(everything(&asked).contains("Its last backup was on 20"));
+    assert_succeeded(&server.goshen(&["deploy", "--keep-data"], &app, ""));
+    assert_eq!(counts(), "1");
+    run("echo kept > /data/note");
+    assert_succeeded(&server.goshen(&["backup"], &app, ""));
+    assert_succeeded(&server.deploy(&app, ""));
+    run("rm /data/note");
+    assert_eq!(counts(), "2");
+    assert_succeeded(&server.goshen(&["restore", "latest"], &app, "counter\n"));
+    assert_eq!(counts(), "2");
+    assert_eq!(run("cat /data/note"), "kept");
+
+    let deleted = server.goshen(&["delete"], &app, "delete\ncounter\n");
+    assert_succeeded(&deleted);
+    assert!(everything(&deleted).contains("Its backups have stopped"));
+    assert_eq!(
+        server.shell("systemctl list-units --all --plain --no-legend 'goshen-backup@*'"),
+        ""
+    );
+    assert_eq!(bucket.copies().len(), 3);
+}
+
 fn guide_commands(heading: &str) -> Vec<String> {
     guide_commands_for("counter", heading)
 }

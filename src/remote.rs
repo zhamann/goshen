@@ -61,13 +61,55 @@ impl Remote {
         })
     }
 
-    pub fn run(&self, script: &str, arguments: &[&str], failure: &str) -> Result<()> {
-        let status = self
+    pub fn run(&self, script: &str, arguments: &[&str], input: &str, failure: &str) -> Result<()> {
+        let mut child = self
             .ssh(script, arguments)
+            .stdin(Stdio::piped())
+            .spawn()
+            .context("Can't run ssh")?;
+        let written = child
+            .stdin
+            .take()
+            .context("Can't write to ssh")?
+            .write_all(input.as_bytes());
+        if !child.wait()?.success() || written.is_err() {
+            bail!("{failure}");
+        }
+        Ok(())
+    }
+
+    pub fn run_through(
+        &self,
+        script: &str,
+        [from, to]: [&[&str]; 2],
+        mut filter: Command,
+        failure: &str,
+    ) -> Result<()> {
+        let mut source = self
+            .ssh(script, from)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("Can't run ssh")?;
+        let sent = source.stdout.take().context("Can't read from ssh")?;
+        let name = filter.get_program().to_string_lossy().into_owned();
+        let mut filter = filter
+            .stdin(sent)
+            .stdout(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("Can't run {name}. Check that it's installed."))?;
+        let filtered = filter
+            .stdout
+            .take()
+            .with_context(|| format!("Can't read from {name}"))?;
+        let done = self
+            .ssh(script, to)
+            .stdin(filtered)
             .status()
             .context("Can't run ssh")?;
-        if !status.success() {
+        let was_filtered = filter.wait()?.success();
+        let was_sent = source.wait()?.success();
+        if !(done.success() && was_filtered && was_sent) {
             bail!("{failure}");
         }
         Ok(())

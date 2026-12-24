@@ -23,4 +23,11 @@ if command -v docker > /dev/null; then
     done
 fi
 
+backups=$root/apps/$name/backups
+if systemctl is-enabled --quiet "goshen-backup@$name.timer" 2> /dev/null; then
+  echo "backups=$(head --lines 2 "$backups/settings" | paste -sd' ')"
+  if [[ -s $backups/last ]]; then echo "backup=$(cat "$backups/last")"; fi
+  if systemctl is-failed --quiet "goshen-backup@$name.service"; then echo backup-failed=yes; fi
+fi
+
 ss -Hltnp 'sport = :80 or sport = :443' | sed -n 's/.*users:(("\([^"]*\)".*/listener=\1/p' | sort -u

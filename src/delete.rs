@@ -46,12 +46,19 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     remote.run(
         DELETE,
         &[name.as_str(), fate.key()],
+        "",
         "The app wasn't fully deleted. Fix the problem above and run goshen delete again.",
     )?;
 
     println!("\n{name} is off {}.", config.server);
     if matches!(fate, Fate::Keep) {
         println!("Its data and variables are still there. Run goshen deploy to bring it back.");
+    }
+    if let Some(backups) = &state.backups {
+        println!(
+            "Its backups have stopped. The copies already in {} stay there.",
+            backups.bucket
+        );
     }
     if let Some(domain) = state.app.and_then(|app| app.domain) {
         println!("If you're done with {domain}, remove its DNS records too.");
@@ -73,11 +80,16 @@ fn ask_fate(config: &Config, state: &State) -> Result<Fate> {
         return Ok(Fate::Delete);
     }
     eprintln!(
-        "This takes {name} off {}. It has data there, and Goshen has no backup of it:",
+        "This takes {name} off {}. It has data there:",
         config.server
     );
     for volume in &state.volumes {
-        eprintln!("  {} ({})", volume.title(), volume.size);
+        eprintln!(
+            "  {} ({}). {}",
+            volume.title(),
+            volume.size,
+            state.backup_of(&volume.id)
+        );
     }
     eprintln!(
         "

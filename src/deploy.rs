@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use clap::Args;
 
+use crate::backup::{self, Schedule};
 use crate::config::{Config, Domain, Storage, Web};
 use crate::database::{Database, DatabaseId};
 use crate::deploy_key::{self, DeployKey};
@@ -32,7 +33,10 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let source = Source::read(folder, &config)?;
     let databases = config.databases();
     check_variables(&source, &config.database_ids())?;
-    let remote = match DeployKey::from_environment(&config)? {
+    let schedule = Schedule::read(folder, &config)?;
+    let key = DeployKey::from_environment(&config)?;
+    let has_key = key.is_some();
+    let remote = match key {
         Some(_) if source.has_variables() => bail!(
             "{SECRETS} can't be sent with {}. Run goshen deploy from your computer to change the app's variables.",
             deploy_key::VARIABLE
@@ -49,6 +53,11 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         confirm_move(&config, app)?;
     }
     check_versions(&config, &databases, &state)?;
+    if has_key {
+        backup::check_unchanged(&config, &state)?;
+    } else if let Some(schedule) = &schedule {
+        schedule.check_key(&state)?;
+    }
     let removals = removal::decide(&config, &state, options.keep_data)?;
 
     let web = config.web.as_ref();
@@ -120,11 +129,17 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         None if config.runs_an_image() => println!("\n{}'s workers are running.", config.name),
         None => report_standalone(&config, &databases),
     }
-    report_kept_data(
-        &config,
-        &databases,
-        &server::inspect(&remote, &config.name)?,
-    );
+    let state = server::inspect(&remote, &config.name)?;
+    report_kept_data(&config, &databases, &state);
+    if !has_key {
+        return backup::apply(&remote, &config, schedule.as_ref(), &state);
+    }
+    if state.backups.is_some_and(|backups| backups.is_failing) {
+        eprintln!(
+            "\n{}'s last nightly backup failed. Run goshen backup to try it again and see why.",
+            config.name
+        );
+    }
     Ok(())
 }
 
