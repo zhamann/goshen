@@ -70,14 +70,11 @@ pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<
 
 fn ask_about(config: &Config, volume: &Volume) -> Result<Fate> {
     const UNATTENDED: &str = "Pass --keep-data to stop the database and keep its data, or run goshen deploy in a terminal to choose. Nothing was changed.";
-    let Volume {
-        engine,
-        series,
-        size,
-    } = volume;
+    let Volume { engine, size, .. } = volume;
+    let title = volume.title();
     let name = &config.name;
     eprintln!(
-        "{FILE} no longer has {engine}. {name}'s {engine} {series} data takes up {size}, and Goshen has no backup of it.
+        "{FILE} no longer has {engine}. {name}'s {title} data takes up {size}, and Goshen has no backup of it.
   keep    Stop using it but leave the data on the server. Put {engine} back in {FILE} to reconnect it.
   delete  Delete the data for good.
   cancel  Change nothing."

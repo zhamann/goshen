@@ -72,7 +72,7 @@ struct Place {
 
 impl Place {
     fn find(folder: &Path, config: &Config) -> Result<Self> {
-        let (context, _) = split_at_context(folder, config.web.context.as_deref())?;
+        let (context, _) = split_at_context(folder, config.context())?;
         let app = git(folder, &["rev-parse", "--show-prefix"])?;
         let is_whole_repo = app.is_empty();
         Ok(Self {

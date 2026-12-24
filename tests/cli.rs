@@ -151,6 +151,61 @@ fn deploy_needs_a_dockerfile() {
 }
 
 #[test]
+fn deploy_runs_an_image_without_a_dockerfile_or_a_repo() {
+    let folder = TempDir::new().unwrap();
+    let write = |name: &str, text: &str| fs::write(folder.path().join(name), text).unwrap();
+    let image = format!("{SETTINGS}image = \"nginx:1.31\"\n");
+    write("goshen.toml", &image);
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "Can't reach root@203.0.113.10",
+    );
+    write("goshen.toml", &format!("{image}context = \"..\"\n"));
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "Goshen builds nothing",
+    );
+
+    let repo = repo(&[("goshen.toml", &image), (".env.production", "KEY=value")]);
+    assert_refused(
+        &goshen(repo.path(), &["deploy"], ""),
+        "Add it to .gitignore",
+    );
+}
+
+#[test]
+fn deploy_runs_workers_without_a_website_but_needs_one_or_the_other() {
+    let server = "name = \"my-app\"\nserver = \"203.0.113.10\"\n";
+    for (parts, reason) in [
+        (
+            "[workers]\nbot = \"./bot\"\n",
+            "Can't reach root@203.0.113.10",
+        ),
+        ("", "nothing to run"),
+        ("[workers]\n", "nothing to run"),
+        ("[workers]\nbot = \" \"\n", "needs a command"),
+        ("[workers]\nbot = \"a\\nb\"\n", "needs a command"),
+        ("[workers]\n\"../bot\" = \"./bot\"\n", "a name is up to 40"),
+    ] {
+        let folder = repo(&[
+            ("goshen.toml", &format!("{server}{parts}")),
+            ("Dockerfile", ""),
+        ]);
+        assert_refused(&goshen(folder.path(), &["deploy"], ""), reason);
+    }
+}
+
+#[test]
+fn deploy_refuses_storage_where_sqlite_already_is() {
+    let settings = format!("{SETTINGS}storage = \"/data\"\n\n[sqlite]\n");
+    let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
+    assert_refused(
+        &goshen(folder.path(), &["deploy"], ""),
+        "[sqlite] already keeps /data",
+    );
+}
+
+#[test]
 fn deploy_refuses_build_values_docker_would_misread() {
     for (value, reason) in [
         ("\"--file\" = \"x\"", "variable's name"),

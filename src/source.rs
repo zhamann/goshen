@@ -8,42 +8,55 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use tar::{Builder, Header};
 
+use crate::config::{Config, Image};
 use crate::env_file;
 
 pub const SECRETS: &str = ".env.production";
 
+enum Content {
+    Files {
+        context: PathBuf,
+        dockerfile: PathBuf,
+        files: Vec<PathBuf>,
+    },
+    Image(Image),
+}
+
 pub struct Source {
-    context: PathBuf,
-    dockerfile: PathBuf,
-    files: Vec<PathBuf>,
+    content: Content,
     variables: Option<Vec<(String, String)>>,
 }
 
 impl Source {
-    pub fn read(folder: &Path, context: Option<&Path>) -> Result<Self> {
-        let (context, app) = split_at_context(folder, context)?;
+    pub fn read(folder: &Path, config: &Config) -> Result<Self> {
+        let (context, app) = split_at_context(folder, config.context())?;
         let files = files_git_would_commit(&context)?;
-        if files.contains(&app.join(SECRETS)) {
+        if files
+            .iter()
+            .flatten()
+            .any(|file| *file == app.join(SECRETS))
+        {
             bail!(
                 "Git doesn't ignore {SECRETS}, so its secrets could be committed. Add it to .gitignore first."
             );
         }
-        let dockerfile = app.join("Dockerfile");
-        if !files.contains(&dockerfile) {
-            bail!("There's no Dockerfile here. Goshen needs one to build the app.");
-        }
+        let content = match config.web.as_ref().and_then(|web| web.image.clone()) {
+            Some(image) => Content::Image(image),
+            None => files_to_build(context, app.join("Dockerfile"), files)?,
+        };
         Ok(Self {
-            context,
-            dockerfile,
-            files,
+            content,
             variables: read_variables(folder)?,
         })
     }
 
     pub fn dockerfile(&self) -> Result<&str> {
-        self.dockerfile
-            .to_str()
-            .context("The path to the Dockerfile has characters Goshen can't send")
+        match &self.content {
+            Content::Files { dockerfile, .. } => dockerfile
+                .to_str()
+                .context("The path to the Dockerfile has characters Goshen can't send"),
+            Content::Image(_) => Ok("Dockerfile"),
+        }
     }
 
     pub fn has_variables(&self) -> bool {
@@ -61,10 +74,21 @@ impl Source {
         let mut archive = Builder::new(output);
         archive.follow_symlinks(false);
         archive.mode(tar::HeaderMode::Deterministic);
-        for file in &self.files {
-            archive
-                .append_path_with_name(self.context.join(file), Path::new("source").join(file))
-                .with_context(|| format!("Can't send {}", file.display()))?;
+        match &self.content {
+            Content::Files { context, files, .. } => {
+                for file in files {
+                    archive
+                        .append_path_with_name(context.join(file), Path::new("source").join(file))
+                        .with_context(|| format!("Can't send {}", file.display()))?;
+                }
+            }
+            Content::Image(image) => {
+                append_text(
+                    &mut archive,
+                    "source/Dockerfile",
+                    &format!("FROM {image}\n"),
+                )?;
+            }
         }
         if let Some(variables) = &self.variables {
             let text: String = variables
@@ -77,6 +101,28 @@ impl Source {
         archive.into_inner()?.flush()?;
         Ok(())
     }
+}
+
+fn files_to_build(
+    context: PathBuf,
+    dockerfile: PathBuf,
+    files: Option<Vec<PathBuf>>,
+) -> Result<Content> {
+    let Some(files) = files else {
+        bail!(
+            "This folder isn't in a Git repository. Goshen sends the files Git knows about, so run git init first."
+        );
+    };
+    if !files.contains(&dockerfile) {
+        bail!(
+            "There's no Dockerfile here. Goshen needs one to build the app, or an image under [web] to run instead."
+        );
+    }
+    Ok(Content::Files {
+        context,
+        dockerfile,
+        files,
+    })
 }
 
 pub fn split_at_context(folder: &Path, context: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
@@ -115,7 +161,7 @@ fn read_variables(folder: &Path) -> Result<Option<Vec<(String, String)>>> {
     }
 }
 
-fn files_git_would_commit(folder: &Path) -> Result<Vec<PathBuf>> {
+fn files_git_would_commit(folder: &Path) -> Result<Option<Vec<PathBuf>>> {
     let listing = Command::new("git")
         .args([
             "ls-files",
@@ -129,9 +175,7 @@ fn files_git_would_commit(folder: &Path) -> Result<Vec<PathBuf>> {
         .output()
         .context("Can't run git")?;
     if !listing.status.success() {
-        bail!(
-            "This folder isn't in a Git repository. Goshen sends the files Git knows about, so run git init first."
-        );
+        return Ok(None);
     }
     let files = listing
         .stdout
@@ -140,5 +184,5 @@ fn files_git_would_commit(folder: &Path) -> Result<Vec<PathBuf>> {
         .map(|path| PathBuf::from(OsStr::from_bytes(path)))
         .filter(|path| folder.join(path).symlink_metadata().is_ok())
         .collect();
-    Ok(files)
+    Ok(Some(files))
 }

@@ -14,16 +14,29 @@ pub struct State {
     pub system: String,
     pub has_proxy: bool,
     pub web_listeners: Vec<String>,
-    pub app_domain: Option<String>,
+    pub app: Option<LiveApp>,
     pub used: Vec<Engine>,
     pub running: Vec<(Engine, String)>,
     pub volumes: Vec<Volume>,
+}
+
+pub struct LiveApp {
+    pub domain: Option<String>,
 }
 
 pub struct Volume {
     pub engine: Engine,
     pub series: String,
     pub size: String,
+}
+
+impl Volume {
+    pub fn title(&self) -> String {
+        match self.engine {
+            Engine::Storage => "storage".to_owned(),
+            engine => format!("{engine} {}", self.series),
+        }
+    }
 }
 
 impl State {
@@ -43,7 +56,11 @@ pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
             "system" => value.clone_into(&mut state.system),
             "proxy" => state.has_proxy = true,
             "listener" => state.web_listeners.push(value.to_owned()),
-            "domain" => state.app_domain = Some(value.to_owned()),
+            "domain" => {
+                state.app = Some(LiveApp {
+                    domain: (!value.is_empty()).then(|| value.to_owned()),
+                });
+            }
             "uses" => state.used.push(engine(value)?),
             "database" => {
                 let (name, series) = value.split_once(' ').context("Unexpected database")?;
@@ -69,5 +86,5 @@ fn volume(text: &str) -> Result<Volume> {
 }
 
 fn engine(name: &str) -> Result<Engine> {
-    name.parse().map_err(|problem: String| anyhow!(problem))
+    Engine::from_key(name).with_context(|| format!("The server has an unknown database, {name}"))
 }
