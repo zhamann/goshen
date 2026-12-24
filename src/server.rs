@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::backup::Moment;
 use crate::config::Name;
-use crate::database::{DatabaseId, Engine};
+use crate::database::DatabaseId;
 use crate::remote::Remote;
 
 pub const INSPECT: &str = concat!(
@@ -43,14 +43,15 @@ pub struct Volume {
 
 impl Volume {
     pub fn title(&self) -> String {
-        match self.id.engine {
-            Engine::Storage => "storage".to_owned(),
-            _ => format!("{} {}", self.id, self.series),
-        }
+        self.id.title(&self.series)
     }
 }
 
 impl State {
+    pub fn is_running(&self) -> bool {
+        self.app.is_some() || !self.running.is_empty()
+    }
+
     pub fn is_current(&self, volume: &Volume) -> bool {
         self.running
             .iter()
@@ -131,7 +132,7 @@ fn volume(text: &str) -> Result<Volume> {
     })
 }
 
-fn database(name: &str) -> Result<DatabaseId> {
+pub fn database(name: &str) -> Result<DatabaseId> {
     DatabaseId::from_key(name)
         .with_context(|| format!("The server has an unknown database, {name}"))
 }

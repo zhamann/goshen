@@ -27,7 +27,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let name = &config.name;
     let remote = Remote::new(&config.server);
     let state = server::inspect(&remote, name)?;
-    if state.app.is_none() && state.running.is_empty() && state.volumes.is_empty() {
+    if !state.is_running() && state.volumes.is_empty() {
         bail!(
             "{name} isn't on {}, so there's nothing to delete.",
             config.server

@@ -7,6 +7,7 @@ mod deploy;
 mod deploy_key;
 mod env_file;
 mod init;
+mod known_servers;
 mod logs;
 mod prompt;
 mod remote;
@@ -14,6 +15,7 @@ mod removal;
 mod restore;
 mod server;
 mod source;
+mod status;
 
 use std::process::ExitCode;
 
@@ -40,6 +42,8 @@ enum Command {
     Backup,
     /// Put the app's data back from a backup
     Restore(restore::Options),
+    /// Show what everything on the server is using, from any folder
+    Status(status::Options),
     /// Take the app off the server
     Delete(delete::Options),
     /// Deploy on every push to the repo's main branch, using GitHub Actions
@@ -64,6 +68,7 @@ fn run(command: Command) -> Result<()> {
         Command::Logs(options) => logs::run(&folder, &options),
         Command::Backup => backup::run(&folder),
         Command::Restore(options) => restore::run(&folder, &options),
+        Command::Status(options) => status::run(&folder, &options),
         Command::Delete(options) => delete::run(&folder, &options),
         Command::Connect => connect::run(&folder),
     }

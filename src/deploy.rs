@@ -8,6 +8,7 @@ use crate::backup::{self, Schedule};
 use crate::config::{Config, Domain, Storage, Web};
 use crate::database::{Database, DatabaseId};
 use crate::deploy_key::{self, DeployKey};
+use crate::known_servers;
 use crate::prompt::confirm;
 use crate::remote::{Remote, addresses_of};
 use crate::removal;
@@ -34,9 +35,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let databases = config.databases();
     check_variables(&source, &config.database_ids())?;
     let schedule = Schedule::read(folder, &config)?;
-    let key = DeployKey::from_environment(&config)?;
-    let has_key = key.is_some();
-    let remote = match key {
+    let remote = match DeployKey::from_environment(&config)? {
         Some(_) if source.has_variables() => bail!(
             "{SECRETS} can't be sent with {}. Run goshen deploy from your computer to change the app's variables.",
             deploy_key::VARIABLE
@@ -49,11 +48,14 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     if !state.has_proxy {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
     }
+    if !remote.uses_deploy_key() {
+        known_servers::remember(&config.server);
+    }
     if let Some(app) = &state.app {
         confirm_move(&config, app)?;
     }
     check_versions(&config, &databases, &state)?;
-    if has_key {
+    if remote.uses_deploy_key() {
         backup::check_unchanged(&config, &state)?;
     } else if let Some(schedule) = &schedule {
         schedule.check_key(&state)?;
@@ -131,7 +133,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     }
     let state = server::inspect(&remote, &config.name)?;
     report_kept_data(&config, &databases, &state);
-    if !has_key {
+    if !remote.uses_deploy_key() {
         return backup::apply(&remote, &config, schedule.as_ref(), &state);
     }
     if state.backups.is_some_and(|backups| backups.is_failing) {

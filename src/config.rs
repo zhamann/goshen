@@ -178,17 +178,20 @@ impl Web {
 
 impl Config {
     pub fn read(folder: &Path) -> Result<Self> {
+        Self::find(folder)?
+            .with_context(|| format!("There's no {FILE} here. Run goshen init to make one."))
+    }
+
+    pub fn find(folder: &Path) -> Result<Option<Self>> {
         let text = match fs::read_to_string(folder.join(FILE)) {
             Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                bail!("There's no {FILE} here. Run goshen init to make one.")
-            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context(format!("Can't read {FILE}")),
         };
         let config: Self =
             toml::from_str(&text).with_context(|| format!("{FILE} has a mistake"))?;
         config.check()?;
-        Ok(config)
+        Ok(Some(config))
     }
 
     pub fn new(

@@ -39,6 +39,10 @@ impl Remote {
         })
     }
 
+    pub fn uses_deploy_key(&self) -> bool {
+        self.key.is_some()
+    }
+
     pub fn inspect(&self, app: &Name) -> Result<String> {
         match &self.key {
             None => self.read(INSPECT, &[app.as_str()]),
@@ -55,7 +59,7 @@ impl Remote {
     pub fn read(&self, script: &str, arguments: &[&str]) -> Result<String> {
         answer(self.ssh(script, arguments)).with_context(|| {
             format!(
-                "Can't reach {} over SSH as root. Check the server address in goshen.toml, and that ssh {} works.",
+                "Can't reach {} over SSH as root. Check the server's address, and that ssh {} works.",
                 self.destination, self.destination
             )
         })
@@ -127,7 +131,7 @@ impl Remote {
         match status.code() {
             Some(0) => Ok(()),
             Some(255) => bail!(
-                "Can't reach {} over SSH. Check the server address in goshen.toml, and that ssh {} works.",
+                "Can't reach {} over SSH. Check the server's address, and that ssh {} works.",
                 self.destination,
                 self.destination
             ),
@@ -185,8 +189,20 @@ impl Remote {
         })
     }
 
+    pub fn machine(&self) -> Result<String> {
+        let settings = self.ssh_settings()?;
+        let place: Vec<_> = settings
+            .lines()
+            .filter(|line| line.starts_with("hostname ") || line.starts_with("port "))
+            .collect();
+        if place.is_empty() {
+            bail!("ssh didn't say where {} is", self.destination);
+        }
+        Ok(place.join(" "))
+    }
+
     pub fn addresses(&self) -> Vec<IpAddr> {
-        if self.key.is_some() {
+        if self.uses_deploy_key() {
             return addresses_of(&self.destination);
         }
         self.ssh_settings()

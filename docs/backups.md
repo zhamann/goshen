@@ -73,7 +73,7 @@ Put the new address in `goshen.toml`. With `.env.production` and `.env.backups` 
 
 The storage service can read your backups unless you encrypt them. With [age](https://age-encryption.org), only you can open them, and the server can't open them either:
 
-1. Install age and run `age-keygen -o my-backups.key`. For a key that also resists quantum computers, add `-pq`.
+1. Install age and run `age-keygen -o my-backups.key`. From age 1.4, the key also resists quantum computers. For that in 1.3, add `-pq`.
 2. Add the public key it prints to `goshen.toml`:
 
    ```toml
@@ -84,7 +84,7 @@ The storage service can read your backups unless you encrypt them. With [age](ht
 
 3. Run `goshen backup`.
 
-**Keep the key file somewhere safe that isn't the server. Without it, nobody can open the backups.** To restore, pass it to Goshen, which uses it on your computer and never sends it anywhere:
+**Keep the key file somewhere safe that isn't the server. Without it, nobody can open the backups.** To restore, pass it to Goshen, which uses it on your computer and never sends it anywhere. The computer needs a version of age at least as new as the one that made the key.
 
 ```bash
 goshen restore --identity my-backups.key

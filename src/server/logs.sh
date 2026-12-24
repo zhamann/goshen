@@ -20,7 +20,7 @@ while read -r container; do
   parts[$container]=$(label "$container" engine)
   databases+=("$container")
 done < <(containers database)
-[[ ${#parts[@]} -gt 0 ]] || stop "$name isn't on this server yet. Run goshen deploy first."
+[[ ${#parts[@]} -gt 0 ]] || stop "$name isn't running on this server. Run goshen deploy to put it there, or goshen status to see what is."
 
 shown=()
 if [[ -n $wanted ]]; then
