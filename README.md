@@ -2,6 +2,8 @@
 
 Goshen is an open-source command-line tool that deploys web apps to your own server. Point it at a fresh Ubuntu server, and it installs Docker, starts your database, sets up HTTPS and puts the app online.
 
+![A goshen.toml for a made-up bookshop, with its server, domain, migration command, two workers, Postgres, Redis and a backup bucket](https://raw.githubusercontent.com/zhamann/goshen/main/docs/screenshots/goshen-toml.webp)
+
 Everything it needs to know is in one file, `goshen.toml`:
 
 ```toml
