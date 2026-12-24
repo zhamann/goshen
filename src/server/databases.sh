@@ -6,18 +6,18 @@ start_database() {
   engine=$(engine_of "$database")
   image=$engine:$version
 
-  if docker container inspect "$container" > /dev/null 2>&1; then
-    if [[ $(label "$container" version) == "$version" ]]; then
-      docker start "$container" > /dev/null
-      wait_for_database "$engine" "$container"
-      return
-    fi
-    docker stop "$container" > /dev/null
-    docker rm "$container" > /dev/null
+  if [[ $(label "$container" version 2> /dev/null) == "$version" ]]; then
+    docker start "$container" > /dev/null
+    wait_for_database "$engine" "$container"
+    return
   fi
 
   step "Starting $database $version"
   docker pull --quiet "$image" > /dev/null || fail "Couldn't get $image. Check that this version exists."
+  if docker container inspect "$container" > /dev/null 2>&1; then
+    docker stop "$container" > /dev/null
+    docker rm "$container" > /dev/null
+  fi
   create_password "$database" "$series"
   create_volume "$database" "$series"
   run_database "$database" "$series" "$image" \
