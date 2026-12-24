@@ -63,6 +63,14 @@ goshen connect
 
 This gives the repo a key that can only deploy this app, and writes a GitHub Actions workflow. Once you push the workflow, every push to your main branch deploys the app. [Deploying from GitHub](docs/github.md) has the details.
 
+### Delete an app
+
+```bash
+goshen delete
+```
+
+This takes the app off the server. If it has databases or storage, Goshen asks whether to keep the data or delete it. If you keep it, `goshen deploy` brings the app back with its data. In a script, use `goshen delete --keep-data`. Deleting data always takes a person's confirmation.
+
 ### With a coding agent
 
 Every question `init` asks has a flag, so an agent can run it too. `--yes` lets it set up the server without asking you.

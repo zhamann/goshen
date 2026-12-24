@@ -38,4 +38,4 @@ GitHub's machines connect to your server over SSH. If its SSH port is only open 
 
 Run `goshen connect` again to replace the key. Do that too after changing the app's name or server, or after updating Goshen.
 
-To remove it, delete the line ending in `goshen-deploy-my-app` from `~/.ssh/authorized_keys` on the server, with your app's name in place of `my-app`. Then delete the workflow and the secret it uses.
+`goshen delete` removes the app and its key from the server. To remove only the key, delete the line ending in `goshen-deploy-my-app` from `~/.ssh/authorized_keys` on the server, with your app's name in place of `my-app`. Then delete the workflow and the secret it uses.

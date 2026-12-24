@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use anyhow::{Result, bail};
 
-use crate::config::{Config, FILE};
+use crate::config::{Config, FILE, Name};
 use crate::prompt::ask;
 use crate::server::{State, Volume};
 
@@ -84,14 +84,18 @@ fn ask_about(config: &Config, volume: &Volume) -> Result<Fate> {
   delete  Delete the data for good.
   cancel  Change nothing."
     );
-    match ask("Choice", Some("cancel"), UNATTENDED)? {
+    choose(name, &format!("{id} data"), UNATTENDED)
+}
+
+pub fn choose(name: &Name, data: &str, unattended: &str) -> Result<Fate> {
+    match ask("Choice", Some("cancel"), unattended)? {
         Choice::Keep => Ok(Fate::Keep),
         Choice::Cancel => bail!("Nothing was changed."),
         Choice::Delete => {
             let typed: String = ask(
-                &format!("Type {name} to delete its {id} data for good"),
+                &format!("Type {name} to delete its {data} for good"),
                 None,
-                UNATTENDED,
+                unattended,
             )?;
             if typed != name.as_str() {
                 bail!("That isn't {name}, so nothing was changed.");

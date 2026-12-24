@@ -61,14 +61,14 @@ impl Remote {
         })
     }
 
-    pub fn run(&self, script: &str) -> Result<()> {
+    pub fn run(&self, script: &str, arguments: &[&str], failure: &str) -> Result<()> {
         let status = self
-            .ssh(script, &[])
+            .ssh(script, arguments)
             .stdin(Stdio::null())
             .status()
             .context("Can't run ssh")?;
         if !status.success() {
-            bail!("The server wasn't set up. Fix the problem above and run goshen init again.");
+            bail!("{failure}");
         }
         Ok(())
     }
