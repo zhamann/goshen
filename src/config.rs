@@ -992,7 +992,7 @@ mod tests {
             (
                 r#"redirects = ["a"]"#,
                 r#"redirects = ["a"]"#,
-                "a domain looks like",
+                "a domain is a name",
             ),
             ("[postgres]\nversion = 19", "version = 19", "text in quotes"),
             (
