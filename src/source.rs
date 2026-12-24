@@ -20,6 +20,7 @@ enum Content {
         files: Vec<PathBuf>,
     },
     Image(Image),
+    Nothing,
 }
 
 pub struct Source {
@@ -42,7 +43,10 @@ impl Source {
         }
         let content = match config.web.as_ref().and_then(|web| web.image.clone()) {
             Some(image) => Content::Image(image),
-            None => files_to_build(context, app.join("Dockerfile"), files)?,
+            None if config.runs_an_image() => {
+                files_to_build(context, app.join("Dockerfile"), files)?
+            }
+            None => Content::Nothing,
         };
         Ok(Self {
             content,
@@ -56,6 +60,7 @@ impl Source {
                 .to_str()
                 .context("The path to the Dockerfile has characters Goshen can't send"),
             Content::Image(_) => Ok("Dockerfile"),
+            Content::Nothing => Ok(""),
         }
     }
 
@@ -89,6 +94,7 @@ impl Source {
                     &format!("FROM {image}\n"),
                 )?;
             }
+            Content::Nothing => {}
         }
         if let Some(variables) = &self.variables {
             let text: String = variables

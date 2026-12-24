@@ -143,7 +143,46 @@ Add a section to `goshen.toml`, and the next deploy starts the database and give
 | `[sqlite]` | `DATABASE_URL`, a file in `/data` |
 | `[redis]` with `version = "8"` | `REDIS_URL` |
 
-You can use one SQL database per app, with or without Redis. Apps that use SQLite go offline for a few seconds during a deploy, so that two versions never write to the file at once.
+Apps that use SQLite go offline for a few seconds during a deploy, so that two versions never write to the file at once.
+
+### More than one
+
+A second database of the same kind needs a name, which goes in front of its variable:
+
+```toml
+[postgres]
+version = "19"
+
+[postgres.reports]
+version = "19"
+```
+
+The app gets `DATABASE_URL` and `REPORTS_DATABASE_URL`. A SQL database of another kind needs a name too, because both would set `DATABASE_URL`. SQLite can't have one.
+
+### Share a database
+
+An app can use another app's Postgres, MySQL or Redis on the same server. Say which app it's from, instead of a version:
+
+```toml
+[postgres]
+from = "shop"
+```
+
+The app gets the same `DATABASE_URL` as if the database were its own. It can read and change everything in it, but it can't reach the other app. Only an app's unnamed database can be shared, and Goshen won't remove it while another app uses it. If the app deploys from GitHub, run the first deploy with a new `from` on your computer, because its key can't give it access.
+
+### A database on its own
+
+A database doesn't need an app. Put a `goshen.toml` with only a database in any folder, and run `goshen deploy` there:
+
+```toml
+name = "analytics"
+server = "203.0.113.10"
+
+[postgres]
+version = "19"
+```
+
+Apps on the server can then use it with `from = "analytics"`. `goshen init` writes this file if you answer `none` for the domain. Nothing outside the server can reach it.
 
 ## Storage
 

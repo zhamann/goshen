@@ -8,6 +8,7 @@ dockerfile=$8
 build=$9
 storage=${10}
 workers=${11}
+links=${12}
 
 network=goshen-$name
 release=$(date -u +%Y%m%d%H%M%S)
@@ -43,6 +44,7 @@ remove_leftovers() {
 clean_up() {
   [[ -z $work ]] || rm -rf "$work"
   remove_leftovers
+  leave_unlinked
   if [[ ${#paused[@]} -gt 0 && $previous == "$(live_release)" ]]; then docker start "${paused[@]}" > /dev/null; fi
 }
 
@@ -61,12 +63,16 @@ remove_leftovers
 
 previous=$(live_release)
 mapfile -t live < <(live_containers)
-if [[ ${#live[@]} -gt 0 ]]; then
-  for engine in $(label "${live[0]}" databases); do
-    wants "$engine" || grep -q "^$engine " <<< "$removals" ||
-      fail "$name now uses $engine, which this deploy would remove. Run goshen deploy again to decide what happens to its data."
-  done
-fi
+for database in $(live_databases); do
+  if wants "$database"; then continue; fi
+  clients=$(apps_using "$database" | paste -sd' ')
+  [[ -z $clients ]] || fail "$name's $database is also used by $clients, so it has to stay."
+  grep -q "^$database " <<< "$removals" ||
+    fail "$name now uses $database, which this deploy would remove. Run goshen deploy again to decide what happens to its data."
+done
+while read -r database app <&3; do
+  [[ -z $database ]] || check_link "$database" "$app"
+done 3<<< "$links"
 
 for host in $domain $redirects; do
   for other in "$root"/proxy/sites/*.caddy; do
@@ -81,11 +87,6 @@ sent=$work/sent
 mkdir "$sent"
 tar --extract --touch --no-same-owner --directory "$sent"
 [[ -f $sent/complete ]] || fail "The app didn't arrive in full."
-source=$(realpath "$sent")/source
-for file in "$dockerfile" "$dockerfile.dockerignore" .dockerignore; do
-  [[ $(realpath --canonicalize-missing "$source/$file") == "$source"/* ]] ||
-    fail "$file links to something outside the app."
-done
 kept_variables=$root/apps/$name/variables
 variables=$sent/variables
 if [[ ! -e $variables && ! -L $variables ]]; then
@@ -95,12 +96,19 @@ elif [[ -n ${GOSHEN_KEY_DEPLOY:-} ]]; then
   fail "A deploy key can't change $name's variables. Run goshen deploy from your computer to do that."
 fi
 
-step 'Building'
-build_arguments=()
-while IFS= read -r setting; do
-  [[ -z $setting ]] || build_arguments+=(--build-arg "$setting")
-done <<< "$build"
-docker build --progress plain "${build_arguments[@]}" --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
+if [[ -n $dockerfile ]]; then
+  source=$(realpath "$sent")/source
+  for file in "$dockerfile" "$dockerfile.dockerignore" .dockerignore; do
+    [[ $(realpath --canonicalize-missing "$source/$file") == "$source"/* ]] ||
+      fail "$file links to something outside the app."
+  done
+  step 'Building'
+  build_arguments=()
+  while IFS= read -r setting; do
+    [[ -z $setting ]] || build_arguments+=(--build-arg "$setting")
+  done <<< "$build"
+  docker build --progress plain "${build_arguments[@]}" --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
+fi
 
 if [[ -n $domain && -z $port ]]; then
   mapfile -t exposed < <(docker image inspect --format '{{json .Config}}' "$image" |
@@ -117,19 +125,22 @@ docker network inspect "$network" > /dev/null 2>&1 ||
 [[ $(docker inspect --format '{{json .NetworkSettings.Networks}}' goshen-proxy) == *"\"$network\":"* ]] ||
   docker network connect "$network" goshen-proxy
 
-while read -r engine version series <&3; do
-  case $engine in
+while read -r database version series <&3; do
+  case $database in
     '') ;;
     sqlite | storage)
-      prepare_folder "$engine" "$series"
+      prepare_folder "$database" "$series"
       if [[ ${#live[@]} -gt 0 && ${#paused[@]} == 0 ]]; then
         paused=("${live[@]}")
         docker stop "${paused[@]}" > /dev/null
       fi
       ;;
-    *) start_database "$engine" "$version" "$series" ;;
+    *) start_database "$database" "$version" "$series" ;;
   esac
 done 3<<< "$databases"
+while read -r database app <&3; do
+  [[ -z $database ]] || join_shared "$database" "$app"
+done 3<<< "$links"
 
 run_app() (
   docker=$(command -v docker)
@@ -140,20 +151,24 @@ run_app() (
       arguments+=(--env "${variable%%=*}")
     done < "$variables"
   fi
-  while read -r engine _ series; do
-    [[ -z $engine ]] || connect_database "$engine" "$series"
+  while read -r database _ series; do
+    [[ -z $database ]] || connect_database "$database" "$series"
   done <<< "$databases"
+  while read -r database app; do
+    [[ -z $database ]] || connect_shared "$database" "$app"
+  done <<< "$links"
   [[ -z $port ]] || arguments+=(--env "PORT=$port")
   "$docker" run --network "$network" --security-opt no-new-privileges "${arguments[@]}" "$@"
 )
 
-engines=$(cut -d' ' -f1 <<< "$databases" | paste -sd' ')
+database_names=$(cut -d' ' -f1 <<< "$databases" | paste -sd' ')
+link_names=$(tr ' ' '=' <<< "$links" | paste -sd' ')
 start() {
   local container=$1 role=$2
   shift 2
   run_app --detach --init --name "$container" --restart unless-stopped \
     --label "goshen.app=$name" --label "goshen.role=$role" --label "goshen.domain=$domain" \
-    --label "goshen.databases=$engines" \
+    --label "goshen.databases=$database_names" --label "goshen.links=$link_names" \
     --log-opt max-size=10m --log-opt max-file=3 "$@" > /dev/null
 }
 
@@ -238,7 +253,7 @@ for database in $(containers database); do
     docker rm "$database" > /dev/null
   }
 done
-while read -r engine series fate <&3; do
-  if [[ $fate == delete ]]; then delete_data "$engine" "$series"; fi
+while read -r database series fate <&3; do
+  if [[ $fate == delete ]]; then delete_data "$database" "$series"; fi
 done 3<<< "$removals"
 docker builder prune --force --filter until=168h > /dev/null

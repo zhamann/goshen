@@ -20,11 +20,38 @@ released_containers() {
   containers worker
 }
 
+engine_of() { echo "${1%%.*}"; }
+
 live_containers() {
   local release container
   release=$(live_release)
   released_containers | while read -r container; do
     if is_part_of "$container" "$release"; then echo "$container"; fi
   done
+}
+
+live_label() {
+  local live
+  mapfile -t live < <(live_containers)
+  if [[ ${#live[@]} -gt 0 ]]; then label "${live[0]}" "$1"; fi
+}
+
+live_databases() {
+  local container
+  if [[ -n $(live_containers) ]]; then
+    live_label databases | tr ' ' '\n'
+  elif [[ -n $(live_release) ]]; then
+    for container in $(containers database); do label "$container" engine; done
+  fi
+}
+
+apps_using() {
+  local app links link
+  docker ps --all --filter label=goshen.links --format '{{.Label "goshen.app"}} {{.Label "goshen.links"}}' |
+    while read -r app links; do
+      for link in $links; do
+        if [[ $(engine_of "${link%=*}") == "$1" && ${link#*=} == "$name" ]]; then echo "$app"; fi
+      done
+    done | sort -u
 }
 

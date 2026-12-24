@@ -1,6 +1,6 @@
 # Managing databases and storage
 
-In the commands below, replace `my-app` with your app's `name`. Run them on the server as root.
+In the commands below, replace `my-app` with your app's `name`. Run them on the server as root. For a named database such as `[postgres.reports]`, replace `postgres` in container and volume names with `postgres.reports`.
 
 ## Back up
 
@@ -31,7 +31,7 @@ In a script, use `goshen deploy --keep-data`. Deleting data always takes a perso
 
 For a minor update, such as Postgres 19.1 to 19.2, change `version` in `goshen.toml` and deploy.
 
-A new major version can't read the old one's data, so Goshen stops the deploy and changes nothing. You have to copy the data across yourself, and the app is offline while you do.
+A new major version can't read the old one's data, so Goshen stops the deploy and changes nothing. You have to copy the data across yourself, and the app is offline while you do. If other apps share the database, stop them first and start them again at the end.
 
 ### Postgres
 

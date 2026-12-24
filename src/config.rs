@@ -9,7 +9,7 @@ use std::str::FromStr;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::database::{Database, Engine};
+use crate::database::{Database, DatabaseId, Engine, Link};
 
 pub const FILE: &str = "goshen.toml";
 
@@ -25,19 +25,95 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workers: BTreeMap<Name, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub postgres: Option<Versioned>,
+    pub postgres: Option<Section>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mysql: Option<Versioned>,
+    pub mysql: Option<Section>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqlite: Option<Sqlite>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub redis: Option<Versioned>,
+    pub redis: Option<Section>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Versioned {
-    pub version: Version,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "toml::Table", into = "toml::Table")]
+pub struct Section {
+    unnamed: Option<Origin>,
+    named: BTreeMap<Name, Origin>,
+}
+
+#[derive(Clone, Debug)]
+enum Origin {
+    Own(Version),
+    Shared(Name),
+}
+
+impl TryFrom<toml::Table> for Section {
+    type Error = String;
+
+    fn try_from(table: toml::Table) -> std::result::Result<Self, String> {
+        let mut settings = toml::Table::new();
+        let mut named = BTreeMap::new();
+        for (key, value) in table {
+            match value {
+                toml::Value::Table(settings) => {
+                    named.insert(Name::try_from(key)?, Origin::try_from(settings)?);
+                }
+                value => {
+                    settings.insert(key, value);
+                }
+            }
+        }
+        let unnamed = if settings.is_empty() && !named.is_empty() {
+            None
+        } else {
+            Some(Origin::try_from(settings)?)
+        };
+        Ok(Self { unnamed, named })
+    }
+}
+
+impl From<Section> for toml::Table {
+    fn from(section: Section) -> Self {
+        let mut table = section.unnamed.map(Self::from).unwrap_or_default();
+        for (name, origin) in section.named {
+            table.insert(name.0, toml::Value::Table(origin.into()));
+        }
+        table
+    }
+}
+
+impl TryFrom<toml::Table> for Origin {
+    type Error = String;
+
+    fn try_from(table: toml::Table) -> std::result::Result<Self, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Settings {
+            version: Option<Version>,
+            from: Option<Name>,
+        }
+        let settings: Settings = table
+            .try_into()
+            .map_err(|error: toml::de::Error| error.message().to_owned())?;
+        match (settings.version, settings.from) {
+            (Some(version), None) => Ok(Self::Own(version)),
+            (None, Some(app)) => Ok(Self::Shared(app)),
+            _ => Err(
+                "a database needs either version, for its own data, or from, to use another app's"
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+impl From<Origin> for toml::Table {
+    fn from(origin: Origin) -> Self {
+        let (key, value) = match origin {
+            Origin::Own(version) => ("version", version.0),
+            Origin::Shared(app) => ("from", app.0),
+        };
+        Self::from_iter([(key.to_owned(), toml::Value::String(value))])
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -105,16 +181,22 @@ impl Config {
         Ok(config)
     }
 
-    pub fn new(name: Name, server: Server, domain: Domain, engines: &[Engine]) -> Result<Self> {
+    pub fn new(
+        name: Name,
+        server: Server,
+        domain: Option<Domain>,
+        engines: &[Engine],
+    ) -> Result<Self> {
         let versioned = |engine: Engine| {
-            engines.contains(&engine).then(|| Versioned {
-                version: Version(engine.newest_version().to_owned()),
+            engines.contains(&engine).then(|| Section {
+                unnamed: Some(Origin::Own(Version(engine.newest_version().to_owned()))),
+                named: BTreeMap::new(),
             })
         };
         let config = Self {
             name,
             server,
-            web: Some(Web {
+            web: domain.map(|domain| Web {
                 domain,
                 redirects: Vec::new(),
                 image: None,
@@ -137,10 +219,8 @@ impl Config {
     fn check(&self) -> Result<()> {
         match &self.web {
             Some(web) => web.check()?,
-            None if self.workers.is_empty() => {
-                bail!(
-                    "{FILE} has nothing to run. Add a [web] section, a [workers] section or both."
-                )
+            None if self.workers.is_empty() && !self.has_database_server() => {
+                bail!("{FILE} has nothing to run. Add a [web], [workers] or database section.")
             }
             None => {}
         }
@@ -155,52 +235,113 @@ impl Config {
         {
             bail!("[sqlite] already keeps {SQLITE_FOLDER}, so remove storage under [web].");
         }
-        let sql: Vec<_> = self
-            .databases()
-            .into_iter()
-            .filter(|database| database.engine.variable() == Some("DATABASE_URL"))
-            .map(|database| database.engine.to_string())
-            .collect();
-        if sql.len() > 1 {
+        self.check_databases()
+    }
+
+    fn check_databases(&self) -> Result<()> {
+        if let Some(Link { id, .. }) = self.links().iter().find(|link| link.app == self.name) {
             bail!(
-                "An app can have one of Postgres, MySQL and SQLite, but this one has {}.",
-                sql.join(" and ")
+                "[{}] uses a database from {}, which is this app. Name another app, or set version instead.",
+                id.key(),
+                self.name
             );
         }
-        if let Some(mysql) = &self.mysql
-            && !mysql.version.as_str().contains('.')
+        let ids = self.database_ids();
+        for (index, id) in ids.iter().enumerate() {
+            if let Some(variable) = id.variable()
+                && let Some(other) = ids[..index]
+                    .iter()
+                    .find(|other| other.variable().as_ref() == Some(&variable))
+            {
+                bail!(
+                    "[{}] and [{}] would both set {variable}. Give one another name, such as [{}.reports].",
+                    other.key(),
+                    id.key(),
+                    other.engine.key()
+                );
+            }
+        }
+        if self
+            .databases()
+            .iter()
+            .any(|database| database.id.engine == Engine::Mysql && !database.version.contains('.'))
         {
             bail!("MySQL needs a version with two numbers, such as \"9.7\".");
         }
         Ok(())
     }
 
-    pub fn databases(&self) -> Vec<Database> {
-        let versioned = [
+    fn origins(&self) -> impl Iterator<Item = (DatabaseId, &Origin)> {
+        [
             (Engine::Postgres, &self.postgres),
             (Engine::Mysql, &self.mysql),
             (Engine::Redis, &self.redis),
+        ]
+        .into_iter()
+        .filter_map(|(engine, section)| Some((engine, section.as_ref()?)))
+        .flat_map(|(engine, section)| {
+            let unnamed = section
+                .unnamed
+                .iter()
+                .map(move |origin| (DatabaseId::unnamed(engine), origin));
+            let named = section.named.iter().map(move |(name, origin)| {
+                let name = Some(name.clone());
+                (DatabaseId { engine, name }, origin)
+            });
+            unnamed.chain(named)
+        })
+    }
+
+    fn has_database_server(&self) -> bool {
+        self.origins()
+            .any(|(_, origin)| matches!(origin, Origin::Own(_)))
+    }
+
+    pub fn runs_an_image(&self) -> bool {
+        self.web.is_some() || !self.workers.is_empty()
+    }
+
+    pub fn databases(&self) -> Vec<Database> {
+        let folders = [
+            (Engine::Sqlite, self.sqlite.is_some()),
+            (Engine::Storage, self.storage().is_some()),
         ];
-        let mut databases: Vec<_> = versioned
-            .into_iter()
-            .filter_map(|(engine, settings)| {
-                let version = settings.as_ref()?.version.to_string();
-                Some(Database { engine, version })
+        let servers = self.origins().filter_map(|(id, origin)| match origin {
+            Origin::Own(version) => Some(Database {
+                id,
+                version: version.to_string(),
+            }),
+            Origin::Shared(_) => None,
+        });
+        servers
+            .chain(
+                folders
+                    .into_iter()
+                    .filter(|(_, wanted)| *wanted)
+                    .map(|(engine, _)| Database {
+                        id: DatabaseId::unnamed(engine),
+                        version: engine.newest_version().to_owned(),
+                    }),
+            )
+            .collect()
+    }
+
+    pub fn links(&self) -> Vec<Link> {
+        self.origins()
+            .filter_map(|(id, origin)| match origin {
+                Origin::Shared(app) => Some(Link {
+                    id,
+                    app: app.clone(),
+                }),
+                Origin::Own(_) => None,
             })
-            .collect();
-        if self.sqlite.is_some() {
-            databases.push(Database {
-                engine: Engine::Sqlite,
-                version: Engine::Sqlite.newest_version().to_owned(),
-            });
-        }
-        if self.storage().is_some() {
-            databases.push(Database {
-                engine: Engine::Storage,
-                version: Engine::Storage.newest_version().to_owned(),
-            });
-        }
-        databases
+            .collect()
+    }
+
+    pub fn database_ids(&self) -> Vec<DatabaseId> {
+        let own = self.databases().into_iter().map(|database| database.id);
+        own.chain(self.links().into_iter().map(|link| link.id))
+            .collect()
     }
 
     pub fn domain(&self) -> Option<&Domain> {
@@ -441,19 +582,43 @@ mod tests {
     }
 
     #[test]
-    fn an_app_has_one_sql_database() {
-        let config = |engines: &[Engine]| {
-            Config::new(
-                "my-app".parse().unwrap(),
-                "203.0.113.10".parse().unwrap(),
-                "myapp.com".parse().unwrap(),
-                engines,
-            )
+    fn databases_never_share_a_variable() {
+        let check = |databases: &str| {
+            let text = format!(
+                "name = \"my-app\"\nserver = \"203.0.113.10\"\n[web]\ndomain = \"myapp.com\"\n{databases}"
+            );
+            toml::from_str::<Config>(&text)
+                .map_err(|error| error.to_string())
+                .and_then(|config| config.check().map_err(|error| error.to_string()))
         };
-        assert!(config(&[Engine::Postgres, Engine::Redis]).is_ok());
-        assert!(config(&[Engine::Sqlite, Engine::Redis]).is_ok());
-        assert!(config(&[Engine::Postgres, Engine::Sqlite]).is_err());
-        assert!(config(&[Engine::Mysql, Engine::Postgres]).is_err());
+        for databases in [
+            "[postgres]\nversion = \"19\"\n[redis]\nversion = \"8\"",
+            "[postgres]\nversion = \"19\"\n[postgres.reports]\nfrom = \"analytics\"",
+            "[sqlite]\n[mysql.old]\nversion = \"8.4\"",
+        ] {
+            assert_eq!(check(databases), Ok(()), "{databases}");
+        }
+        for (databases, reason) in [
+            (
+                "[postgres]\nversion = \"19\"\n[sqlite]",
+                "both set DATABASE_URL",
+            ),
+            (
+                "[postgres.old]\nversion = \"19\"\n[mysql.old]\nfrom = \"shop\"",
+                "both set OLD_DATABASE_URL",
+            ),
+            ("[postgres]", "either version"),
+            (
+                "[postgres]\nversion = \"19\"\nfrom = \"shop\"",
+                "either version",
+            ),
+            ("[postgres]\nvresion = \"19\"", "unknown field `vresion`"),
+            ("[postgres]\nfrom = \"my-app\"", "which is this app"),
+            ("[mysql.old]\nversion = \"8\"", "two numbers"),
+        ] {
+            let error = check(databases).unwrap_err();
+            assert!(error.contains(reason), "{databases}: {error}");
+        }
     }
 
     #[test]

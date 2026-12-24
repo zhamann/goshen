@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -15,14 +16,28 @@ const SETUP: &str = include_str!("server/setup.sh");
 
 const SUPPORTED_SYSTEMS: [&str; 2] = ["ubuntu 24.04", "ubuntu 26.04"];
 
+#[derive(Clone)]
+struct Website(Option<Domain>);
+
+impl FromStr for Website {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        if text == "none" {
+            return Ok(Self(None));
+        }
+        text.parse().map(|domain| Self(Some(domain)))
+    }
+}
+
 #[derive(Args)]
 pub struct Answers {
     /// The app's name on the server
     #[arg(long)]
     name: Option<Name>,
-    /// The domain to serve the app at, such as myapp.com
+    /// The domain to serve the app at, such as myapp.com, or none if it has no website
     #[arg(long)]
-    domain: Option<Domain>,
+    domain: Option<Website>,
     /// Where to deploy, such as 203.0.113.10 or ubuntu@203.0.113.10
     #[arg(long)]
     server: Option<Server>,
@@ -63,7 +78,7 @@ impl Answers {
             && self
                 .domain
                 .as_ref()
-                .is_none_or(|domain| Some(domain) == config.domain())
+                .is_none_or(|Website(domain)| domain.as_ref() == config.domain())
             && self
                 .server
                 .as_ref()
@@ -71,7 +86,7 @@ impl Answers {
         let engines: Vec<_> = config
             .databases()
             .iter()
-            .map(|database| database.engine)
+            .map(|database| database.id.engine)
             .collect();
         if !agrees || !self.databases.iter().all(|engine| engines.contains(engine)) {
             bail!(
@@ -91,9 +106,9 @@ impl Answers {
                 "Pass --name.",
             )?,
         };
-        let domain = match self.domain {
-            Some(domain) => domain,
-            None => ask("Domain", None, "Pass --domain.")?,
+        let Website(domain) = match self.domain {
+            Some(website) => website,
+            None => ask("Domain, or none", None, "Pass --domain.")?,
         };
         let server = match self.server {
             Some(server) => server,

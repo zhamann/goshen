@@ -22,7 +22,7 @@ An app deploys when something changes in the folder it builds from, which is its
 
 ## What the key can do
 
-The key deploys this one app. It can't open a shell on the server, delete a database's data or change the app's environment variables. A deploy that would need one of those, or that moves the app to another domain, stops and asks you to run it from your computer.
+The key deploys this one app. It can't open a shell on the server, delete a database's data, connect the app to another app's database or change its environment variables. A deploy that would need one of those, or that moves the app to another domain, stops and asks you to run it from your computer.
 
 Anyone who can push to the main branch can deploy, and the code they push runs with the app's variables and databases.
 
