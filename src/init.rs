@@ -8,6 +8,7 @@ use clap::Args;
 
 use crate::config::{Config, Domain, FILE, Name, Server};
 use crate::database::{Engine, Engines};
+use crate::known_servers;
 use crate::prompt::{ask, confirm};
 use crate::remote::Remote;
 use crate::server::{self, State};
@@ -68,6 +69,7 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
     } else {
         set_up(&config.server, &remote, &state, agreed)?;
     }
+    known_servers::remember(&config.server);
     println!("Run goshen deploy to put {} online.", config.name);
     Ok(())
 }

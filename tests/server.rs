@@ -122,6 +122,7 @@ impl Server {
                 "PATH",
                 format!("{}:{path}", self.files.path().join("bin").display()),
             )
+            .env("HOME", self.files.path())
             .env("GOSHEN_TEST_SSH_CONFIG", self.files.path().join("config"))
             .env("GOSHEN_TEST_SECRET", self.files.path().join("secret"))
             .envs(variables.iter().copied())
@@ -168,6 +169,21 @@ impl Server {
             .unwrap();
         let _ = child.stdin.take().unwrap().write_all(archive);
         child.wait_with_output().unwrap()
+    }
+
+    fn known_servers(&self) -> PathBuf {
+        self.files.path().join(".config/goshen/servers")
+    }
+
+    fn can_also_reach(&self, name: &str, other: &Self) {
+        let config = self.files.path().join("config");
+        let hosts = fs::read_to_string(&config).unwrap();
+        let host = format!(
+            "Host {name}\n  Port {}\n  IdentityFile {}\n",
+            other.port(22),
+            other.files.path().join("key").display()
+        );
+        fs::write(config, host + &hosts).unwrap();
     }
 
     fn visit(&self, domain: &str) -> String {
@@ -537,7 +553,9 @@ fn an_app_can_share_its_repo_and_build_from_all_of_it() {
 
     fs::write(shared.join("version"), "two").unwrap();
     fs::remove_file(shop.folder.join(".env.production")).unwrap();
+    fs::remove_file(server.known_servers()).unwrap();
     assert_succeeded(&server.deploy_from_github(&shop));
+    assert!(!server.known_servers().exists());
     assert_eq!(
         server.visit("shop.goshen.internal"),
         "hi there, $you two|kept"
@@ -671,6 +689,105 @@ fn an_app_can_be_workers_alone_or_a_published_image() {
     assert_succeeded(&server.deploy(&website, "y\n"));
     assert_eq!(server.visit("bot.goshen.internal"), "one|");
     assert_refused(&server.deploy(&bot, "n\n"), "take its website down");
+}
+
+#[test]
+#[ignore = "needs Docker; run it with bin/test-server"]
+fn status_and_logs_work_from_any_folder() {
+    let first = Server::start();
+    let second = Server::start();
+    first.can_also_reach("second", &second);
+    let shop = App::new("shop", "shop.goshen.internal");
+    let settings = fs::read_to_string(shop.folder.join("goshen.toml")).unwrap();
+    shop.write(
+        "goshen.toml",
+        &format!("{settings}\n[workers]\njob = \"echo from the first && sleep 1000\"\n\n{REDIS}"),
+    );
+    let blog = App::new("blog", "blog.goshen.internal");
+    let moved = App::new("shop", "shop.goshen.internal");
+    moved.write(
+        "goshen.toml",
+        "name = \"shop\"\nserver = \"admin@second\"\n\n[workers]\njob = \"echo from the second && sleep 1000\"\n",
+    );
+    let elsewhere = App::new("unused", "unused.goshen.internal");
+    fs::remove_file(elsewhere.folder.join("goshen.toml")).unwrap();
+    let run = |arguments: &[&str], app: &App| {
+        let output = first.goshen(arguments, app, "");
+        assert_succeeded(&output);
+        everything(&output)
+    };
+    let line = |text: &str, start: &str| {
+        text.lines()
+            .find(|line| line.trim_start().starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} in\n{text}"))
+            .to_owned()
+    };
+
+    assert_refused(
+        &first.goshen(&["status"], &shop, ""),
+        "Run goshen init first",
+    );
+    assert!(!first.known_servers().exists());
+    run(&["init", "--yes"], &shop);
+    run(&["deploy"], &shop);
+    run(&["deploy"], &blog);
+    first.shell("docker run --detach --name neighbor busybox:1.38.0-musl sleep 1000");
+
+    let status = run(&["status"], &blog);
+    for start in [
+        "CPU",
+        "Memory",
+        "Disk",
+        "blog  blog.goshen",
+        "shop  shop.goshen",
+    ] {
+        line(&status, start);
+    }
+    for start in ["web", "job", "Redis 8", "proxy", "neighbor"] {
+        let line = line(&status, start);
+        assert!(line.contains('%') && line.contains("  Up "), "{line}");
+        assert!(!line.contains("not live"), "{line}");
+        assert_eq!(
+            line.matches('B').count(),
+            if start == "Redis 8" { 2 } else { 1 }
+        );
+    }
+
+    run(&["init", "--yes"], &moved);
+    run(&["deploy"], &moved);
+    let known = || fs::read_to_string(first.known_servers()).unwrap();
+    assert_eq!(known(), "admin@server\nadmin@second\n");
+    let status = run(&["status"], &elsewhere);
+    line(&status, "admin@server");
+    line(&status, "admin@second");
+    assert_eq!(
+        status.matches("shop\n").count() + status.matches("shop  ").count(),
+        2,
+        "{status}"
+    );
+
+    run(&["logs", "--app", "blog"], &elsewhere);
+    assert_refused(
+        &first.goshen(&["logs", "--app", "shop"], &elsewhere, ""),
+        "shop is on admin@server and admin@second",
+    );
+    assert_refused(
+        &first.goshen(&["logs", "--app", "shpo"], &elsewhere, ""),
+        "shpo isn't on any server",
+    );
+    let logs = run(
+        &["logs", "job", "--app", "shop", "--server", "admin@second"],
+        &elsewhere,
+    );
+    assert!(logs.contains("from the second"), "{logs}");
+
+    run(&["status", "--server", "admin@renamed"], &elsewhere);
+    assert_eq!(known(), "admin@second\nadmin@renamed\n");
+
+    run(&["delete", "--keep-data"], &shop);
+    let status = run(&["status"], &shop);
+    assert!(line(&status, "Redis 8").ends_with("Not in use"), "{status}");
+    assert!(run(&["logs", "--app", "shop"], &elsewhere).contains("from the second"));
 }
 
 #[test]
