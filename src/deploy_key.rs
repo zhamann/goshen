@@ -38,14 +38,14 @@ impl DeployKey {
             return Ok(None);
         };
         if text.is_empty() {
-            bail!("{VARIABLE} is empty. Run goshen connect github to set the repo's secret.");
+            bail!("{VARIABLE} is empty. Run goshen connect to set the repo's secret.");
         }
         let Ok(key) = toml::from_str::<Self>(&text) else {
-            bail!("{VARIABLE} isn't a key Goshen made. Run goshen connect github to replace it.");
+            bail!("{VARIABLE} isn't a key Goshen made. Run goshen connect to replace it.");
         };
         if key.app != config.name || key.server != config.server {
             bail!(
-                "This key deploys {} to {}, but goshen.toml now says {} and {}. Run goshen connect github again.",
+                "This key deploys {} to {}, but goshen.toml now says {} and {}. Run goshen connect again.",
                 key.app,
                 key.server,
                 config.name,

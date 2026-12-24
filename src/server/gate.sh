@@ -26,7 +26,7 @@ case ${request[0]:-} in
     exec bash "$folder/inspect" "$name"
     ;;
   release)
-    [[ ${#request[@]} == 11 ]] || refuse 'this request is from another version of Goshen. Run goshen connect github again'
+    [[ ${#request[@]} == 11 ]] || refuse 'this request is from another version of Goshen. Run goshen connect again'
     [[ ${request[1]} =~ ^($host)?$ ]] || refuse "the domain isn't one"
     [[ -n ${request[1]}${request[10]} ]] || refuse 'there is nothing to run'
     [[ ${request[2]} =~ ^[0-9]*$ ]] || refuse "the port isn't a number"

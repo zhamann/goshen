@@ -44,7 +44,7 @@ impl Remote {
             None => self.read(INSPECT, &[app.as_str()]),
             Some(key) => answer(key.ssh("inspect", &[])).with_context(|| {
                 format!(
-                    "Can't deploy to {} with {}. Check that this machine can reach it over SSH. If it can, run goshen connect github again.",
+                    "Can't deploy to {} with {}. Check that this machine can reach it over SSH. If it can, run goshen connect again.",
                     self.destination,
                     deploy_key::VARIABLE
                 )

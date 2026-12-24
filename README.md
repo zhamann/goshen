@@ -58,7 +58,7 @@ The paths in its Dockerfile then start at the top of the repo.
 ### Deploy from GitHub
 
 ```bash
-goshen connect github
+goshen connect
 ```
 
 This gives the repo a key that can only deploy this app, and writes a GitHub Actions workflow. Once you push the workflow, every push to your main branch deploys the app. [Deploying from GitHub](docs/github.md) has the details.
