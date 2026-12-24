@@ -42,7 +42,7 @@ It leaves out:
 
 - Redis
 - A database the app uses from another app. Turn on backups in the app that owns it.
-- The app's environment variables. Keep a copy of `.env.production` somewhere safe.
+- The app's environment variables. Keep a copy of `.env.production` somewhere safe. `goshen variables` gets it from the server.
 - Users and permissions you added to a database yourself
 
 If a nightly backup fails, the next deploy from GitHub tells you, and the next one from your computer tries it again. `goshen backup` tries it straight away and shows what's wrong.

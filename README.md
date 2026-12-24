@@ -161,6 +161,12 @@ Your app should listen on `0.0.0.0`. The port is also in the `PORT` environment 
 
 Put your app's production variables in `.env.production` and add that file to `.gitignore`. Goshen gives them to the app when it runs, and never to the build. The server remembers them, so a deploy without the file keeps the last ones.
 
+A deploy with the file replaces them all, and asks first if one would be removed. If you no longer have the file, this writes it again from the server:
+
+```bash
+goshen variables
+```
+
 Some frameworks need public values while they build, such as the ones Next.js puts in the browser. Put those in `goshen.toml`, and declare each one in the Dockerfile with `ARG`:
 
 ```toml

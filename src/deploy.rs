@@ -14,6 +14,7 @@ use crate::remote::{Remote, addresses_of};
 use crate::removal;
 use crate::server::{self, LiveApp, State};
 use crate::source::{SECRETS, Source};
+use crate::variables;
 
 pub const RELEASE: &str = concat!(
     include_str!("server/common.sh"),
@@ -60,6 +61,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     } else if let Some(schedule) = &schedule {
         schedule.check_key(&state)?;
     }
+    variables::confirm_removals(&config, &source, &state)?;
     let removals = removal::decide(&config, &state, options.keep_data)?;
 
     let web = config.web.as_ref();

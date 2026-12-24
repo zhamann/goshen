@@ -18,6 +18,16 @@ pub fn parse(text: &str) -> Result<Vec<(String, String)>> {
     }
 }
 
+pub fn format(variables: &[(&str, &str)]) -> String {
+    variables
+        .iter()
+        .map(|(key, value)| {
+            let value = value.replace('\\', r"\\").replace('"', "\\\"");
+            format!("{key}=\"{value}\"\n")
+        })
+        .collect()
+}
+
 fn variable(rest: &mut Peekable<Chars>) -> Result<(String, String)> {
     let mut key = String::new();
     while let Some(next) = rest.next_if(|next| !matches!(next, '=' | '\n')) {
@@ -107,6 +117,21 @@ mod tests {
         ] {
             assert_eq!(value_of(line), value, "{line}");
         }
+    }
+
+    #[test]
+    fn a_written_file_reads_back_the_same() {
+        let variables = [
+            ("EMPTY", ""),
+            ("PASSWORD", "pa$$ \"quoted\" `x` # 'y'"),
+            ("KEY", "first\r\nsecond\n"),
+            ("PATH_LIKE", "C:\\new\\"),
+        ];
+        let read = parse(&format(&variables)).unwrap();
+        assert_eq!(
+            read,
+            variables.map(|(key, value)| (key.to_owned(), value.to_owned()))
+        );
     }
 
     #[test]

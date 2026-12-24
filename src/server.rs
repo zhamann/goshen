@@ -21,6 +21,7 @@ pub struct State {
     pub clients: Vec<(DatabaseId, Name)>,
     pub volumes: Vec<Volume>,
     pub backups: Option<LiveBackups>,
+    pub variables: Vec<String>,
 }
 
 #[derive(Default)]
@@ -109,6 +110,7 @@ pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
                 let saved = saved.split(' ').map(database).collect::<Result<_>>()?;
                 backups(&mut state)?.last = Some((moment, saved));
             }
+            "variable" => state.variables.push(value.to_owned()),
             "backup-failed" => backups(&mut state)?.is_failing = true,
             _ => {}
         }

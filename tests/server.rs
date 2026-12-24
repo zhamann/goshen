@@ -388,8 +388,24 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
         server.visit("shop.goshen.internal"),
         format!("two|{SECRET}")
     );
-    shop.write(".env.production", "");
+    let fetched = server.goshen(&["variables"], &shop, "");
+    assert_succeeded(&fetched);
+    assert!(!everything(&fetched).contains("quoted"));
+    assert_refused(&server.goshen(&["variables"], &shop, ""), "Can't write");
     assert_succeeded(&server.deploy(&shop, ""));
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        format!("two|{SECRET}")
+    );
+    shop.write(".env.production", "OTHER=new\n");
+    assert_refused(&server.deploy(&shop, ""), "doesn't have SECRET");
+    assert_refused(&server.deploy(&shop, "n\n"), "Nothing was changed");
+    assert_eq!(
+        server.visit("shop.goshen.internal"),
+        format!("two|{SECRET}")
+    );
+    shop.write(".env.production", "");
+    assert_succeeded(&server.deploy(&shop, "y\n"));
     assert_eq!(server.visit("shop.goshen.internal"), "two|");
     assert_eq!(server.visit("blog.goshen.internal"), "one|");
 
