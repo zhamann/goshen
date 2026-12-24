@@ -34,3 +34,11 @@ grep --recursive --no-filename --only-matching --extended-regexp --include '*.ca
 docker system df --format 'docker={{.Type}}\t{{.Size}}'
 docker system df --verbose --format '{{range .Volumes}}volume={{.Label "goshen.app"}}\t{{.Label "goshen.engine"}}\t{{.Label "goshen.series"}}\t{{.Size}}\t{{.Links}}
 {{end}}'
+
+for backups in /var/lib/goshen/apps/*/backups; do
+  app=$(basename "$(dirname "$backups")")
+  systemctl is-enabled --quiet "goshen-backup@$app.timer" 2> /dev/null || continue
+  last=$(cut -d' ' -f1 "$backups/last" 2> /dev/null || true)
+  result=$(systemctl is-failed "goshen-backup@$app.service" || true)
+  printf 'backup=%s\t%s\t%s\n' "$app" "$last" "$result"
+done

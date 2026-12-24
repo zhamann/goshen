@@ -45,7 +45,7 @@ It leaves out:
 - The app's environment variables. Keep a copy of `.env.production` somewhere safe.
 - Users and permissions you added to a database yourself
 
-If a nightly backup fails, the next deploy from GitHub tells you, and the next one from your computer tries it again. `goshen backup` tries it straight away and shows what's wrong.
+`goshen status` shows when each app was last backed up, and whether the last try failed. If a nightly backup fails, the next deploy from GitHub tells you, and the next one from your computer tries it again. `goshen backup` tries it straight away and shows what's wrong.
 
 ## Delete old copies
 
