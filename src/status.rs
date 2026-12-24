@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 
-use crate::config::{Config, Domain, Name, Server};
+use crate::config::{Config, Host, Name, Server};
 use crate::known_servers;
 use crate::remote::Remote;
 use crate::server::database;
@@ -95,7 +95,7 @@ enum Owner {
 
 #[derive(Default)]
 struct Group {
-    domain: Option<Domain>,
+    domain: Option<Host>,
     parts: BTreeMap<Part, Resources>,
 }
 
@@ -407,6 +407,16 @@ Ubuntu 24.04.5 LTS
     registry                                 Up 9 days
 ";
         assert_eq!(report, expected);
+    }
+
+    #[test]
+    fn an_app_already_at_an_ip_address_is_still_shown() {
+        let answer = "\
+container=goshen-shop-20260102030405\tshop\tweb\t\t\t203.0.113.10\tUp 3 days
+container=goshen-proxy\t\t\t\t\t\tUp 9 days
+";
+        let report = Report::read(answer).unwrap().unwrap().to_string();
+        assert!(report.contains("shop  203.0.113.10"), "{report}");
     }
 
     #[test]
