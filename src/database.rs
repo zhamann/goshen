@@ -32,6 +32,10 @@ impl Engine {
         }
     }
 
+    pub fn is_backed_up(self) -> bool {
+        self != Self::Redis
+    }
+
     pub fn newest_version(self) -> &'static str {
         match self {
             Self::Postgres => "19",

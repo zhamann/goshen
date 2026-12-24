@@ -33,5 +33,8 @@ run shellcheck <(cat src/server/common.sh src/server/inspect.sh)
 run shellcheck <(cat src/server/common.sh src/server/logs.sh)
 run shellcheck <(cat src/server/common.sh src/server/databases.sh src/server/changes.sh src/server/release.sh)
 run shellcheck <(cat src/server/common.sh src/server/changes.sh src/server/delete.sh)
+run shellcheck <(cat src/server/common.sh src/server/archive.sh src/server/schedule.sh)
+run shellcheck <(cat src/server/common.sh src/server/archive.sh src/server/backup.sh)
+run shellcheck <(cat src/server/common.sh src/server/archive.sh src/server/restore.sh)
 
 printf '\nverify: all checks passed\n'

@@ -8,6 +8,10 @@ command -v docker > /dev/null || {
   echo 'test-server: needs Docker, which runs the throwaway servers' >&2
   exit 1
 }
+command -v age > /dev/null || {
+  echo 'test-server: needs age, which opens encrypted backups: brew install age, or apt-get install age' >&2
+  exit 1
+}
 
 docker network inspect goshen-test > /dev/null 2>&1 || docker network create goshen-test > /dev/null
 docker start goshen-test-cache > /dev/null 2>&1 ||
@@ -17,4 +21,5 @@ docker start goshen-test-cache > /dev/null 2>&1 ||
 trap 'docker stop goshen-test-cache > /dev/null' EXIT
 
 docker build --quiet --build-arg "UBUNTU=$ubuntu" --tag goshen-test-server tests/server > /dev/null
+docker build --quiet --tag goshen-test-bucket tests/bucket > /dev/null
 cargo test --locked --test server -- --ignored

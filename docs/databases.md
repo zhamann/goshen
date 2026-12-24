@@ -4,6 +4,8 @@ In the commands below, replace `my-app` with your app's `name`. Run them on the 
 
 ## Back up
 
+[Goshen can do this every night](backups.md). To make a copy by hand instead, use these commands.
+
 Each command prints a copy of the database. Save it somewhere other than the server.
 
 ```bash

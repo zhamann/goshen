@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use tar::{Builder, Header};
 
+use crate::backup;
 use crate::config::{Config, Image};
 use crate::env_file;
 
@@ -32,15 +33,7 @@ impl Source {
     pub fn read(folder: &Path, config: &Config) -> Result<Self> {
         let (context, app) = split_at_context(folder, config.context())?;
         let files = files_git_would_commit(&context)?;
-        if files
-            .iter()
-            .flatten()
-            .any(|file| *file == app.join(SECRETS))
-        {
-            bail!(
-                "Git doesn't ignore {SECRETS}, so its secrets could be committed. Add it to .gitignore first."
-            );
-        }
+        check_secrets(files.as_deref(), &app)?;
         let content = match config.web.as_ref().and_then(|web| web.image.clone()) {
             Some(image) => Content::Image(image),
             None if config.runs_an_image() => {
@@ -107,6 +100,21 @@ impl Source {
         archive.into_inner()?.flush()?;
         Ok(())
     }
+}
+
+pub fn check_secrets_are_ignored(folder: &Path) -> Result<()> {
+    check_secrets(files_git_would_commit(folder)?.as_deref(), Path::new(""))
+}
+
+fn check_secrets(files: Option<&[PathBuf]>, app: &Path) -> Result<()> {
+    for secrets in [SECRETS, backup::SECRETS] {
+        if files.is_some_and(|files| files.contains(&app.join(secrets))) {
+            bail!(
+                "Git doesn't ignore {secrets}, so its secrets could be committed. Add it to .gitignore first."
+            );
+        }
+    }
+    Ok(())
 }
 
 fn files_to_build(

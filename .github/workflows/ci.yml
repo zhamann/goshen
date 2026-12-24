@@ -47,6 +47,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Stop the runner's own MySQL profile from confining the test server's MySQL
         run: sudo apparmor_parser --remove /etc/apparmor.d/usr.sbin.mysqld
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq age
       - run: bin/test-server ${{ matrix.ubuntu }}
 
   package:

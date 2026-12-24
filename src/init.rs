@@ -170,6 +170,7 @@ fn set_up(server: &Server, remote: &Remote, state: &State, agreed: bool) -> Resu
     remote.run(
         SETUP,
         &[],
+        "",
         "The server wasn't set up. Fix the problem above and run goshen init again.",
     )
 }

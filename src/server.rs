@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 
+use crate::backup::Moment;
 use crate::config::Name;
 use crate::database::DatabaseId;
 use crate::remote::Remote;
@@ -19,6 +20,15 @@ pub struct State {
     pub running: Vec<(DatabaseId, String)>,
     pub clients: Vec<(DatabaseId, Name)>,
     pub volumes: Vec<Volume>,
+    pub backups: Option<LiveBackups>,
+}
+
+#[derive(Default)]
+pub struct LiveBackups {
+    pub bucket: String,
+    pub recipient: Option<String>,
+    pub last: Option<(Moment, Vec<DatabaseId>)>,
+    pub is_failing: bool,
 }
 
 pub struct LiveApp {
@@ -48,6 +58,17 @@ impl State {
             .find(|(id, _)| *id == volume.id)
             .is_none_or(|(_, series)| *series == volume.series)
     }
+
+    pub fn backup_of(&self, id: &DatabaseId) -> String {
+        self.backups
+            .as_ref()
+            .and_then(|backups| backups.last.as_ref())
+            .filter(|(_, saved)| saved.contains(id))
+            .map_or_else(
+                || "Goshen has no backup of it.".to_owned(),
+                |(moment, _)| format!("Its last backup was on {moment}."),
+            )
+    }
 }
 
 pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
@@ -74,10 +95,29 @@ pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
                 state.clients.push((database(name)?, app));
             }
             "volume" => state.volumes.push(volume(value)?),
+            "backups" => {
+                let (bucket, recipient) = value.split_once(' ').unwrap_or((value, ""));
+                state.backups = Some(LiveBackups {
+                    bucket: bucket.to_owned(),
+                    recipient: (!recipient.is_empty()).then(|| recipient.to_owned()),
+                    ..LiveBackups::default()
+                });
+            }
+            "backup" => {
+                let (moment, saved) = value.split_once(' ').context("Unexpected backup")?;
+                let moment = moment.parse().map_err(|problem: String| anyhow!(problem))?;
+                let saved = saved.split(' ').map(database).collect::<Result<_>>()?;
+                backups(&mut state)?.last = Some((moment, saved));
+            }
+            "backup-failed" => backups(&mut state)?.is_failing = true,
             _ => {}
         }
     }
     Ok(state)
+}
+
+fn backups(state: &mut State) -> Result<&mut LiveBackups> {
+    state.backups.as_mut().context("Unexpected backup")
 }
 
 fn volume(text: &str) -> Result<Volume> {

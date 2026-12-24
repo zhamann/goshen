@@ -41,6 +41,12 @@ if [[ -d $kept/github ]]; then
   echo "$name's deploy key no longer works. Delete its workflow and its GOSHEN_DEPLOY_KEY secret from GitHub too."
 fi
 
+if [[ -d $kept/backups ]]; then
+  systemctl disable --quiet --now "goshen-backup@$name.timer"
+  systemctl stop "goshen-backup@$name.service"
+  rm -r "$kept/backups"
+fi
+
 if [[ $fate == delete ]]; then
   step 'Deleting its data'
   docker volume ls --quiet --filter "label=goshen.app=$name" | while read -r volume; do
