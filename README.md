@@ -263,7 +263,7 @@ goshen restore latest --test    # check that a backup works, without changing an
 
 ## Author
 
-Built by [Zac Hamann](https://zhamann.com), with a [write-up](https://zhamann.com/projects/goshen/) of how it's built. Zac also makes [jethro](https://github.com/zhamann/jethro), which is cron for AI agents, [yehi](https://github.com/zhamann/yehi), which renders video from JSON on the GPU, [beka](https://github.com/zhamann/beka), which keeps household finances for an AI agent, and [manna](https://github.com/zhamann/manna), a self-hosted recipe app.
+Built by [Zac Hamann](https://zhamann.com), with a [write-up](https://zhamann.com/projects/goshen/) of how it's built. Zac also makes [jethro](https://github.com/zhamann/jethro), which is cron for AI agents, [jericho](https://github.com/zhamann/jericho), which is a Mac menu bar to-do list that coding agents fill in, [yehi](https://github.com/zhamann/yehi), which renders video from JSON on the GPU, [beka](https://github.com/zhamann/beka), which keeps household finances for an AI agent, and [manna](https://github.com/zhamann/manna), a self-hosted recipe app.
 
 ## License
 
