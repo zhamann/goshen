@@ -18,7 +18,7 @@ migrate = "npm run migrate"
 version = "19"
 ```
 
-After that, `goshen deploy` ships each new version. Visitors keep using the old one until the new one responds, and if the new one fails, they never see it.
+After that, `goshen deploy` ships each new version. Visitors keep using the old one until the new one responds, and if the new one fails, they never see it. The exception is an app that uses SQLite or keeps files on the server, which goes offline for a few seconds during the switch so that two versions never write to the same files at once.
 
 ## Get started
 
