@@ -140,16 +140,16 @@ impl Answers {
 
 fn settings(name: &Name, server: &Server, domain: Option<&Domain>, engines: &[Engine]) -> String {
     let web = domain.map(|domain| format!("\n[web]\ndomain = \"{domain}\"\n"));
-    let databases = Engine::DATABASES
+    let databases = Engine::ALL
         .into_iter()
         .filter(|engine| engines.contains(engine))
-        .map(|engine| match engine {
-            Engine::Sqlite => "\n[sqlite]\n".to_owned(),
-            _ => format!(
-                "\n[{}]\nversion = \"{}\"\n",
-                engine.key(),
-                engine.newest_version()
-            ),
+        .map(|engine| {
+            let (key, version) = (engine.key(), engine.newest_version());
+            if engine == Engine::Sqlite {
+                format!("\n[{key}]\n")
+            } else {
+                format!("\n[{key}]\nversion = \"{version}\"\n")
+            }
         });
     format!("#:schema {SCHEMA}\n\nname = \"{name}\"\nserver = \"{server}\"\n")
         + &web.into_iter().chain(databases).collect::<String>()
