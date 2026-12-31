@@ -20,6 +20,8 @@ const SETUP: &str = concat!(
     include_str!("server/setup.sh")
 );
 
+const SCHEMA: &str = "https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json";
+
 const SUPPORTED_SYSTEMS: [&str; 2] = ["ubuntu 24.04", "ubuntu 26.04"];
 
 #[derive(Clone)]
@@ -62,8 +64,9 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
         answers.check_against(&config)?;
         config
     } else {
-        let config = answers.complete(folder)?;
-        write(folder, &config)?;
+        let settings = answers.complete(folder)?;
+        let config = Config::parse(&settings)?;
+        write(folder, &settings)?;
         config
     };
     let remote = Remote::new(&config.server);
@@ -103,7 +106,7 @@ impl Answers {
         Ok(())
     }
 
-    fn complete(self, folder: &Path) -> Result<Config> {
+    fn complete(self, folder: &Path) -> Result<String> {
         let is_conversation = self.name.is_none() || self.domain.is_none() || self.server.is_none();
         let name = match self.name {
             Some(name) => name,
@@ -131,12 +134,28 @@ impl Answers {
         } else {
             self.databases
         };
-        Config::new(name, server, domain, &engines)
+        Ok(settings(&name, &server, domain.as_ref(), &engines))
     }
 }
 
-fn write(folder: &Path, config: &Config) -> Result<()> {
-    let text = config.to_text()?;
+fn settings(name: &Name, server: &Server, domain: Option<&Domain>, engines: &[Engine]) -> String {
+    let web = domain.map(|domain| format!("\n[web]\ndomain = \"{domain}\"\n"));
+    let databases = Engine::DATABASES
+        .into_iter()
+        .filter(|engine| engines.contains(engine))
+        .map(|engine| match engine {
+            Engine::Sqlite => "\n[sqlite]\n".to_owned(),
+            _ => format!(
+                "\n[{}]\nversion = \"{}\"\n",
+                engine.key(),
+                engine.newest_version()
+            ),
+        });
+    format!("#:schema {SCHEMA}\n\nname = \"{name}\"\nserver = \"{server}\"\n")
+        + &web.into_iter().chain(databases).collect::<String>()
+}
+
+fn write(folder: &Path, text: &str) -> Result<()> {
     File::create_new(folder.join(FILE))
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .with_context(|| format!("Can't write {FILE}"))?;
