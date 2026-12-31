@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use clap::Args;
 
-use crate::config::Config;
+use crate::config::{Config, Image};
 use crate::prompt::{Audience, confirm};
 use crate::remote::Remote;
 use crate::removal::{Fate, choose};
@@ -36,27 +36,15 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     }
     let chosen = options.keep_data.then_some(Fate::Keep);
     let fate = chosen.map_or_else(|| ask_fate(&config, &state), Ok)?;
+    let server = config.server.to_string();
+    let image = config.web.as_ref().and_then(|web| web.image.as_ref());
+    let published_image = image.map(Image::to_string).unwrap_or_default();
     remote.run(
         DELETE,
-        &[name.as_str(), fate.key()],
+        &[name.as_str(), fate.key(), &server, &published_image],
         "",
         "The app wasn't fully deleted. Fix the problem above and run goshen delete again.",
-    )?;
-
-    println!("\n{name} is off {}.", config.server);
-    if matches!(fate, Fate::Keep) {
-        println!("Its data and variables are still there. Run goshen deploy to bring it back.");
-    }
-    if let Some(backups) = &state.backups {
-        println!(
-            "Its backups have stopped. The copies already in {} stay there.",
-            backups.bucket
-        );
-    }
-    if let Some(domain) = state.app.and_then(|app| app.domain) {
-        println!("If you're done with {domain}, remove its DNS records too.");
-    }
-    Ok(())
+    )
 }
 
 fn ask_fate(config: &Config, state: &State) -> Result<Fate> {

@@ -6,6 +6,7 @@ sent_key=$(cat)
 
 if [[ -z $wanted ]]; then
   systemctl disable --quiet --now "$timer"
+  systemctl clean --what=state "$timer"
   rm -r "$backups"
   exit
 fi

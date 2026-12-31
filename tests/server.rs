@@ -768,6 +768,19 @@ fn an_app_can_be_workers_alone_or_a_published_image() {
     assert!(server.visit("page.goshen.internal").contains("Caddy"));
     assert_eq!(logs(), "two");
 
+    let leave = |image: &str| {
+        assert_succeeded(&server.goshen_in_a_terminal(&["delete"], &page, "y\n"));
+        server.shell(&format!("docker image ls --quiet {image}"))
+    };
+    assert_ne!(leave("caddy:2.11.9-alpine"), "");
+    page.write(
+        "goshen.toml",
+        &format!("{settings}image = \"{OLD_PROXY}\"\nport = 80\n"),
+    );
+    server.shell(&format!("docker pull --quiet {OLD_PROXY}"));
+    assert_succeeded(&server.deploy(&page, ""));
+    assert_eq!(leave(OLD_PROXY), "");
+
     let website = App::new("bot", "bot.goshen.internal");
     assert_refused(&server.deploy(&website, "n\n"), "with no website");
     assert_succeeded(&server.deploy(&website, "y\n"));
@@ -879,6 +892,10 @@ fn status_and_logs_work_from_any_folder() {
 fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
     let server = Server::start();
     let app = App::counter(POSTGRES_19);
+    app.set(
+        "migrate = \"sh /count migrate\"\nredirects = [\"www.counter.goshen.internal\"]",
+        POSTGRES_19,
+    );
     app.write(".env.production", "SECRET=kept\n");
     let neighbor = App::new("counter-two", "two.goshen.internal");
     let delete = |typed: &str| server.goshen_in_a_terminal(&["delete"], &app, typed);
@@ -903,10 +920,24 @@ fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
         "takes a person's answer in a terminal",
     );
     assert_eq!(server.visit("counter.goshen.internal"), "1");
+    server.redirect_from("www.counter.goshen.internal", "/");
+    let domains_with_https =
+        || server.shell("docker exec goshen-proxy ls /data/caddy/certificates/local");
+    assert_eq!(domains_with_https().lines().count(), 3);
 
     let kept = delete("keep\n");
     assert_succeeded(&kept);
-    assert!(everything(&kept).contains("deploy key no longer works"));
+    for part in [
+        "deploy key no longer works",
+        "DNS records for counter.goshen.internal www.counter.goshen.internal",
+        "starts with GOSHEN_DEPLOY_KEY",
+        "still on the server",
+    ] {
+        assert!(everything(&kept).contains(part), "{part}");
+    }
+    assert!(!everything(&kept).contains("backups"));
+    assert_eq!(domains_with_https(), "two.goshen.internal");
+    assert_eq!(server.shell("docker image ls --quiet postgres"), "");
     assert_refused(
         &server.goshen_with(&["deploy"], &app, "", &[("GOSHEN_DEPLOY_KEY", &secret)]),
         "can't be sent with",
@@ -957,6 +988,7 @@ fn trapped_archive(trap: &str) -> Vec<u8> {
 
 const POSTGRES_18: &str = "[postgres]\nversion = \"18\"\n";
 const POSTGRES_19: &str = "[postgres]\nversion = \"19\"\n";
+const BACKUP_STAMPS: &str = "ls /var/lib/systemd/timers | grep goshen || true";
 const REDIS: &str = "[redis]\nversion = \"8\"\n";
 
 #[test]
@@ -1287,6 +1319,7 @@ fn backups_run_by_themselves_until_someone_turns_them_off() {
     assert!(everything(&deployed).contains("now backed up every night"));
     assert!(everything(&deployed).contains("Leaving out redis"));
     assert_eq!(timer(), "enabled");
+    assert_ne!(server.shell(BACKUP_STAMPS), "");
     assert_eq!(bucket.copies().len(), 1);
     fs::remove_file(app.folder.join(".env.backups")).unwrap();
     server.shell("systemctl start goshen-backup@counter.service");
@@ -1326,6 +1359,7 @@ fn backups_run_by_themselves_until_someone_turns_them_off() {
     assert!(everything(&stopped).contains("no longer backed up"));
     assert!(!everything(&stopped).contains("backup failed"));
     assert_ne!(timer(), "enabled");
+    assert_eq!(server.shell(BACKUP_STAMPS), "");
     assert_eq!(bucket.copies().len(), 3);
     assert_eq!(
         server.shell("ls -d /var/lib/goshen/apps/counter/backups || true"),
@@ -1479,6 +1513,8 @@ fn files_and_mysql_come_back_exactly_as_they_were() {
     let deleted = server.goshen_in_a_terminal(&["delete"], &app, "delete\ncounter\n");
     assert_succeeded(&deleted);
     assert!(everything(&deleted).contains("Its backups have stopped"));
+    assert!(everything(&deleted).contains(&format!("{}/counter", bucket.url)));
+    assert_eq!(server.shell(BACKUP_STAMPS), "");
     assert_eq!(
         server.shell("systemctl list-units --all --plain --no-legend 'goshen-backup@*'"),
         ""
