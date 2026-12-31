@@ -147,9 +147,11 @@ fn domain_list<'de, D: Deserializer<'de>>(
 fn port<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<NonZeroU16>, D::Error> {
-    NonZeroU16::deserialize(deserializer)
+    toml::Value::deserialize(deserializer)?
+        .as_integer()
+        .and_then(|port| NonZeroU16::new(port.try_into().ok()?))
         .map(Some)
-        .map_err(|_| D::Error::custom("expected a number from 1 to 65535, without quotes"))
+        .ok_or_else(|| D::Error::custom("expected a number from 1 to 65535, without quotes"))
 }
 
 impl Web {
