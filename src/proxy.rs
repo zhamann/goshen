@@ -2,14 +2,11 @@ use anyhow::Result;
 
 use crate::config::Name;
 use crate::remote::Remote;
+use crate::server::script;
 
 const DOCKERFILE: &str = include_str!("server/proxy/Dockerfile");
 
-const UPDATE: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/proxy.sh"),
-    include_str!("server/update-proxy.sh")
-);
+const UPDATE: &str = script!("common", "proxy", "update-proxy");
 
 pub fn image() -> &'static str {
     DOCKERFILE.trim_start_matches("FROM ").trim_end()

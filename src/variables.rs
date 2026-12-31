@@ -65,8 +65,5 @@ pub fn confirm_removals(config: &Config, source: &Source, state: &State) -> Resu
     let next = format!(
         "To keep them, move {SECRETS} away and run goshen variables, which gets the ones on the server. To remove them, run goshen deploy in a terminal. Nothing was changed."
     );
-    if !confirm(&question, &next)? {
-        bail!("{next}");
-    }
-    Ok(())
+    confirm(&question, &next, &next)
 }

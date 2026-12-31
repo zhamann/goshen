@@ -12,13 +12,9 @@ use crate::known_servers;
 use crate::prompt::{ask, confirm};
 use crate::proxy;
 use crate::remote::Remote;
-use crate::server::Setup;
+use crate::server::{Setup, script};
 
-const SETUP: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/proxy.sh"),
-    include_str!("server/setup.sh")
-);
+const SETUP: &str = script!("common", "proxy", "setup");
 
 const SCHEMA: &str = "https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json";
 
@@ -64,7 +60,10 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
     } else {
         let settings = answers.complete(folder)?;
         let config = Config::parse(&settings)?;
-        write(folder, &settings)?;
+        File::create_new(folder.join(FILE))
+            .and_then(|mut file| file.write_all(settings.as_bytes()))
+            .with_context(|| format!("Can't write {FILE}"))?;
+        println!("Wrote {FILE}");
         config
     };
     let remote = Remote::new(&config.server);
@@ -74,7 +73,22 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
         Setup::Ready { .. } => println!("{} is already set up.", config.server),
         Setup::Blank { system, listeners } => {
             check_fits(&config.server, system, listeners)?;
-            set_up(&config, &remote, agreed)?;
+            if !agreed {
+                confirm(
+                    &format!(
+                        "Set up {}? This installs Docker if it's missing and starts a web proxy on ports 80 and 443.",
+                        config.server
+                    ),
+                    "Pass --yes once the server's owner agrees.",
+                    "The server wasn't changed. Run goshen init again when you're ready.",
+                )?;
+            }
+            remote.run(
+                SETUP,
+                &[config.name.as_str(), proxy::image()],
+                "",
+                "The server wasn't set up. Fix the problem above and run goshen init again.",
+            )?;
         }
     }
     known_servers::remember(&config.server);
@@ -108,22 +122,13 @@ impl Answers {
 
     fn complete(self, folder: &Path) -> Result<String> {
         let is_conversation = self.name.is_none() || self.domain.is_none() || self.server.is_none();
-        let name = match self.name {
-            Some(name) => name,
-            None => ask(
-                "App name",
-                suggested_name(folder).as_deref(),
-                "Pass --name.",
-            )?,
-        };
-        let Website(domain) = match self.domain {
-            Some(website) => website,
-            None => ask("Domain, or none", None, "Pass --domain.")?,
-        };
-        let server = match self.server {
-            Some(server) => server,
-            None => ask("Server address", None, "Pass --server.")?,
-        };
+        let suggested = suggested_name(folder);
+        let ask_name = || ask("App name", suggested.as_deref(), "Pass --name.");
+        let ask_domain = || ask("Domain, or none", None, "Pass --domain.");
+        let ask_server = || ask("Server address", None, "Pass --server.");
+        let name = self.name.map_or_else(ask_name, Ok)?;
+        let Website(domain) = self.domain.map_or_else(ask_domain, Ok)?;
+        let server = self.server.map_or_else(ask_server, Ok)?;
         let engines = if is_conversation && self.databases.is_empty() {
             let Engines(engines) = ask(
                 "Databases (postgres, mysql, sqlite, redis)",
@@ -155,14 +160,6 @@ fn settings(name: &Name, server: &Server, domain: Option<&Domain>, engines: &[En
         + &web.into_iter().chain(databases).collect::<String>()
 }
 
-fn write(folder: &Path, text: &str) -> Result<()> {
-    File::create_new(folder.join(FILE))
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .with_context(|| format!("Can't write {FILE}"))?;
-    println!("Wrote {FILE}");
-    Ok(())
-}
-
 fn suggested_name(folder: &Path) -> Option<String> {
     let name = folder
         .file_name()?
@@ -183,20 +180,4 @@ fn check_fits(server: &Server, system: &str, listeners: &[String]) -> Result<()>
         );
     }
     Ok(())
-}
-
-fn set_up(config: &Config, remote: &Remote, agreed: bool) -> Result<()> {
-    let server = &config.server;
-    let question = format!(
-        "Set up {server}? This installs Docker if it's missing and starts a web proxy on ports 80 and 443."
-    );
-    if !agreed && !confirm(&question, "Pass --yes once the server's owner agrees.")? {
-        bail!("The server wasn't changed. Run goshen init again when you're ready.");
-    }
-    remote.run(
-        SETUP,
-        &[config.name.as_str(), proxy::image()],
-        "",
-        "The server wasn't set up. Fix the problem above and run goshen init again.",
-    )
 }

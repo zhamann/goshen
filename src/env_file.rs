@@ -1,11 +1,22 @@
 use std::iter::Peekable;
+use std::path::Path;
 use std::str::Chars;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::config::Variable;
+use crate::files::read_if_present;
 
-pub fn parse(text: &str) -> Result<Vec<(String, String)>> {
+pub type Variables = Vec<(String, String)>;
+
+pub fn read(folder: &Path, name: &str) -> Result<Option<Variables>> {
+    read_if_present(&folder.join(name), name)?
+        .map(|text| parse(&text))
+        .transpose()
+        .with_context(|| format!("{name} has a mistake"))
+}
+
+fn parse(text: &str) -> Result<Variables> {
     let mut variables = Vec::new();
     let mut rest = text.chars().peekable();
     loop {

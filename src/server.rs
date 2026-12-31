@@ -5,10 +5,14 @@ use crate::backup::Moment;
 use crate::config::{Bucket, Name, Recipient, Server};
 use crate::database::DatabaseId;
 
-pub const INSPECT: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/inspect.sh")
-);
+macro_rules! script {
+    ($($name:literal),+) => {
+        concat!($(include_str!(concat!("server/", $name, ".sh"))),+)
+    };
+}
+pub(crate) use script;
+
+pub const INSPECT: &str = script!("common", "inspect");
 
 #[derive(Deserialize)]
 pub struct State {
