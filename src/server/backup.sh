@@ -7,7 +7,8 @@ take_turn
 mapfile -t databases < <(saved_databases)
 [[ ${#databases[@]} -gt 0 ]] || fail "$name has nothing on this server to back up."
 check_space
-time=$(date -u +%Y-%m-%dT%H-%M-%SZ)
+previous=$(cut -d' ' -f1 "$backups/last" 2> /dev/null || true)
+while time=$(date -u +%Y-%m-%dT%H-%M-%SZ) && [[ $time == "$previous" ]]; do sleep 0.2; done
 mkdir "$work/parts"
 
 save_postgres() {
