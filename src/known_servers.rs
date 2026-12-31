@@ -30,10 +30,10 @@ fn add(server: &Server) -> Result<()> {
     if known.contains(server) {
         return Ok(());
     }
-    let machine = Remote::new(server).machine()?;
+    let place = Remote::new(server).host_and_port()?;
     let mut lines = String::new();
     for other in known {
-        if Remote::new(&other).machine()? != machine {
+        if Remote::new(&other).host_and_port()? != place {
             lines += &format!("{other}\n");
         }
     }

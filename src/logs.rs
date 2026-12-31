@@ -6,7 +6,6 @@ use clap::Args;
 use crate::config::{Config, FILE, Name, Part, Server};
 use crate::known_servers;
 use crate::remote::Remote;
-use crate::server;
 
 const LOGS: &str = concat!(
     include_str!("server/common.sh"),
@@ -48,7 +47,7 @@ fn server_running(app: &Name) -> Result<Server> {
     let mut found = Vec::new();
     let mut unreachable = false;
     for server in known_servers::all()? {
-        match server::inspect(&Remote::new(&server), app) {
+        match Remote::new(&server).inspect(app) {
             Ok(state) if state.is_running() => found.push(server),
             Ok(_) => {}
             Err(error) => {

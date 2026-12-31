@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::prompt::ask;
 use crate::remote::Remote;
 use crate::removal::confirm_by_name;
-use crate::server::{self, State};
+use crate::server::State;
 
 const RESTORE: &str = concat!(
     include_str!("server/common.sh"),
@@ -86,7 +86,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let config = Config::read(folder)?;
     let name = &config.name;
     let remote = Remote::new(&config.server);
-    let state = server::inspect(&remote, name)?;
+    let state = remote.inspect(name)?;
     if state.backups.is_none() {
         bail!(
             "{name}'s backups aren't on. Add [backups] to goshen.toml and run goshen deploy first."
@@ -117,14 +117,8 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     };
     match &options.identity {
         Some(identity) if copy.is_encrypted => {
-            let mut age = Command::new("age");
-            age.args(["--decrypt", "--identity"]).arg(identity);
-            remote.run_through(
-                RESTORE,
-                [&[name.as_str(), "fetch", &file], &restore],
-                age,
-                failure,
-            )?;
+            let fetch = remote.ssh(RESTORE, &[name.as_str(), "fetch", &file]);
+            decrypt(fetch, identity, remote.ssh(RESTORE, &restore), failure)?;
         }
         _ => remote.run(RESTORE, &restore, "", failure)?,
     }
@@ -137,6 +131,32 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn decrypt(mut fetch: Command, identity: &Path, mut restore: Command, failure: &str) -> Result<()> {
+    let mut encrypted = fetch
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Can't run ssh")?;
+    let mut age = Command::new("age")
+        .args(["--decrypt", "--identity"])
+        .arg(identity)
+        .stdin(encrypted.stdout.take().context("Can't read from ssh")?)
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Can't run age. Check that it's installed.")?;
+    let restored = restore
+        .stdin(age.stdout.take().context("Can't read from age")?)
+        .status()
+        .context("Can't run ssh")?;
+    if [restored, age.wait()?, encrypted.wait()?]
+        .iter()
+        .all(ExitStatus::success)
+    {
+        return Ok(());
+    }
+    bail!("{failure}")
 }
 
 fn choose<'a>(copies: &'a [Copy], wanted: Option<&Choice>) -> Result<&'a Copy> {

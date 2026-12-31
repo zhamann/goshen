@@ -9,6 +9,7 @@ mod env_file;
 mod init;
 mod known_servers;
 mod logs;
+mod process;
 mod prompt;
 mod proxy;
 mod remote;

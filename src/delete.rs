@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::prompt::confirm;
 use crate::remote::Remote;
 use crate::removal::{Fate, choose};
-use crate::server::{self, State};
+use crate::server::State;
 
 const DELETE: &str = concat!(
     include_str!("server/common.sh"),
@@ -26,7 +26,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let config = Config::read(folder)?;
     let name = &config.name;
     let remote = Remote::new(&config.server);
-    let state = server::inspect(&remote, name)?;
+    let state = remote.inspect(name)?;
     if !state.is_running() && state.volumes.is_empty() {
         bail!(
             "{name} isn't on {}, so there's nothing to delete.",

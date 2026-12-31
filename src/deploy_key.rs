@@ -1,38 +1,30 @@
 use std::fs;
 use std::io::Write;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::config::{Config, Name, Server};
+use crate::process::read;
 use crate::remote::Address;
+use crate::server::State;
 
 pub const VARIABLE: &str = "GOSHEN_DEPLOY_KEY";
 
-const SEPARATOR: char = '\x1f';
+const SEPARATOR: &str = "\x1f";
 
 #[derive(Deserialize, Serialize)]
 pub struct DeployKey {
-    app: Name,
-    server: Server,
-    address: Address,
-    host_keys: Vec<String>,
-    private_key: String,
+    pub app: Name,
+    pub server: Server,
+    pub address: Address,
+    pub host_keys: Vec<String>,
+    pub private_key: String,
 }
 
 impl DeployKey {
-    pub fn new(config: &Config, address: Address, host_keys: &str, private_key: String) -> Self {
-        Self {
-            app: config.name.clone(),
-            server: config.server.clone(),
-            address,
-            host_keys: host_keys.lines().map(str::to_owned).collect(),
-            private_key,
-        }
-    }
-
     pub fn from_environment(config: &Config) -> Result<Option<Self>> {
         let Ok(text) = std::env::var(VARIABLE) else {
             return Ok(None);
@@ -43,7 +35,7 @@ impl DeployKey {
         let Ok(key) = toml::from_str::<Self>(&text) else {
             bail!("{VARIABLE} isn't a key Goshen made. Run goshen connect to replace it.");
         };
-        if key.app != config.name || key.server != config.server {
+        if (&key.app, &key.server) != (&config.name, &config.server) {
             bail!(
                 "This key deploys {} to {}, but goshen.toml now says {} and {}. Run goshen connect again.",
                 key.app,
@@ -55,70 +47,56 @@ impl DeployKey {
         Ok(Some(key))
     }
 
-    pub fn to_text(&self) -> Result<String> {
-        toml::to_string(self).context("Can't write the deploy key")
-    }
-
-    pub fn address(&self) -> &Address {
-        &self.address
-    }
-
-    pub fn open(&self) -> Result<OpenKey> {
-        let known_hosts: String = self
+    pub fn open(self) -> Result<OpenKey> {
+        let known_hosts: Vec<_> = self
             .host_keys
             .iter()
             .map(|key| format!("* {key}\n"))
             .collect();
         Ok(OpenKey {
-            address: self.address.clone(),
             identity: private_file(&self.private_key)?,
-            known_hosts: private_file(&known_hosts)?,
+            known_hosts: private_file(&known_hosts.concat())?,
+            address: self.address,
         })
     }
 }
 
 pub struct OpenKey {
-    address: Address,
+    pub address: Address,
     identity: NamedTempFile,
     known_hosts: NamedTempFile,
 }
 
 impl OpenKey {
+    pub fn inspect(&self) -> Result<State> {
+        let report = read(self.ssh("inspect", &[]).stderr(Stdio::inherit())).with_context(|| {
+            format!(
+                "Can't deploy to {} with {VARIABLE}. Check that this machine can reach it over SSH. If it can, run goshen connect again.",
+                self.address.host
+            )
+        })?;
+        State::read(&report)
+    }
+
     pub fn ssh(&self, request: &str, arguments: &[&str]) -> Command {
-        let mut words = String::new();
-        for word in std::iter::once(&request).chain(arguments) {
-            words.push_str(word);
-            words.push(SEPARATOR);
-        }
+        let words = [&[request], arguments, &[""]].concat();
+        let known_hosts = self.known_hosts.path().display();
         let mut ssh = Command::new("ssh");
-        ssh.args(["-F", "none", "-i"])
-            .arg(self.identity.path())
-            .arg("-o")
-            .arg(format!(
-                "UserKnownHostsFile=\"{}\"",
-                self.known_hosts.path().display()
-            ))
-            .args([
-                "-o",
-                "GlobalKnownHostsFile=/dev/null",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                "IdentityAgent=none",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=15",
-                "-p",
-                &self.address.port,
-                "-l",
-                &self.address.user,
-                "--",
-                &self.address.host,
-            ])
-            .arg(words);
+        ssh.args(["-F", "none", "-i"]).arg(self.identity.path());
+        for option in [
+            &format!("UserKnownHostsFile=\"{known_hosts}\""),
+            "GlobalKnownHostsFile=/dev/null",
+            "StrictHostKeyChecking=yes",
+            "IdentitiesOnly=yes",
+            "IdentityAgent=none",
+            "BatchMode=yes",
+            "ConnectTimeout=15",
+        ] {
+            ssh.args(["-o", option]);
+        }
+        let Address { user, host, port } = &self.address;
+        ssh.args(["-p", port, "-l", user, "--", host])
+            .arg(words.join(SEPARATOR));
         ssh
     }
 }
@@ -138,17 +116,12 @@ impl KeyPair {
     pub fn generate() -> Result<Self> {
         let folder = TempDir::new().context("Can't make a temporary folder")?;
         let file = folder.path().join("key");
-        let output = Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
-            .arg(&file)
-            .output()
-            .context("Can't run ssh-keygen")?;
-        if !output.status.success() {
-            bail!(
-                "ssh-keygen couldn't make a key: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
+        read(
+            Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
+                .arg(&file),
+        )
+        .context("ssh-keygen couldn't make a key")?;
         Ok(Self {
             public: fs::read_to_string(file.with_extension("pub"))?
                 .trim()

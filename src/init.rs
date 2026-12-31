@@ -12,7 +12,7 @@ use crate::known_servers;
 use crate::prompt::{ask, confirm};
 use crate::proxy;
 use crate::remote::Remote;
-use crate::server::{self, State};
+use crate::server::State;
 
 const SETUP: &str = concat!(
     include_str!("server/common.sh"),
@@ -71,7 +71,7 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
     };
     let remote = Remote::new(&config.server);
     println!("Connecting to {}", config.server);
-    let state = server::inspect(&remote, &config.name)?;
+    let state = remote.inspect(&config.name)?;
     if state.proxy.is_some() {
         println!("{} is already set up.", config.server);
     } else {
