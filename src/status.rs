@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
+use serde::Deserialize;
 
 use crate::backup::Moment;
 use crate::config::{Config, Host, Name, Server};
@@ -11,6 +12,7 @@ use crate::database::DatabaseId;
 use crate::known_servers;
 use crate::proxy;
 use crate::remote::Remote;
+use crate::server::not_set_up;
 
 const STATUS: &str = include_str!("server/status.sh");
 
@@ -55,38 +57,89 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
 
 fn show(server: &Server) -> Result<()> {
     let answer = Remote::new(server).read(STATUS, &[])?;
-    let Some(report) = Report::read(&answer)? else {
-        bail!("{server} isn't set up yet. Run goshen init first.");
-    };
-    print!("{server}  {report}");
+    if answer.is_empty() {
+        return Err(not_set_up(server));
+    }
+    print!("{server}  {}", Report::read(&answer)?);
     Ok(())
 }
 
-#[derive(Default)]
-struct Report {
+#[derive(Deserialize)]
+struct Answer {
     system: String,
     processor: Processor,
-    memory: Usage,
-    disk: Usage,
+    memory: Amount,
+    disk: Amount,
     images: Bytes,
     build_cache: Bytes,
-    groups: BTreeMap<Owner, Group>,
+    proxy: String,
+    live: HashSet<String>,
+    #[serde(default)]
+    usage: HashMap<String, Usage>,
+    containers: Vec<Container>,
+    #[serde(default)]
+    volumes: Vec<Volume>,
+    #[serde(default)]
+    backups: Vec<Backups>,
 }
 
-#[derive(Default)]
+#[derive(Deserialize)]
 struct Processor {
     percent: f64,
     cores: f64,
 }
 
-#[derive(Default)]
-struct Usage {
+#[derive(Deserialize)]
+struct Amount {
     used: Bytes,
     total: Bytes,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(try_from = "String")]
 struct Bytes(f64);
+
+#[derive(Deserialize)]
+struct Usage {
+    processor: f64,
+    memory: Bytes,
+}
+
+#[derive(Deserialize)]
+struct Container {
+    name: String,
+    status: String,
+    app: Option<Name>,
+    domain: Option<Host>,
+    data: Option<Data>,
+}
+
+#[derive(Deserialize)]
+struct Data {
+    id: DatabaseId,
+    series: String,
+}
+
+#[derive(Deserialize)]
+struct Volume {
+    app: Name,
+    data: Data,
+    size: Bytes,
+    is_used: bool,
+}
+
+#[derive(Deserialize)]
+struct Backups {
+    app: Name,
+    last: Option<Moment>,
+    #[serde(default)]
+    is_failing: bool,
+}
+
+struct Report {
+    server: String,
+    groups: BTreeMap<Owner, Group>,
+}
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum Owner {
@@ -112,121 +165,88 @@ enum Part {
 
 #[derive(Default)]
 struct Resources {
-    processor: Option<f64>,
-    memory: Option<Bytes>,
+    usage: Option<Usage>,
     data: Option<Bytes>,
     status: String,
 }
 
 impl Report {
-    fn read(answer: &str) -> Result<Option<Self>> {
-        let rows: Vec<(&str, Vec<&str>)> = answer
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .map(|(key, value)| (key, value.split('\t').collect()))
-            .collect();
-        let mut report = Self::default();
-        let mut live = HashSet::new();
-        let mut running = HashMap::new();
-        let mut is_proxy_behind = false;
-        for (key, values) in &rows {
-            match (*key, &values[..]) {
-                ("system", [system]) => (*system).clone_into(&mut report.system),
-                ("processor", [percent, cores]) => {
-                    report.processor = Processor {
-                        percent: number(percent)?,
-                        cores: number(cores)?,
-                    };
+    fn read(answer: &str) -> Result<Self> {
+        let mut answer: Answer = toml::from_str(answer)
+            .map_err(|error| anyhow!("The server's answer is unexpected: {}", error.message()))?;
+        let mut report = Self {
+            server: answer.to_string(),
+            groups: BTreeMap::new(),
+        };
+        let update = proxy::is_behind(&answer.proxy).then_some(", goshen deploy will update it");
+        for Container {
+            name,
+            status,
+            app,
+            domain,
+            data,
+        } in answer.containers
+        {
+            let usage = answer.usage.remove(&name).map(|usage| Usage {
+                processor: usage.processor / answer.processor.cores,
+                ..usage
+            });
+            let (owner, part, note) = match (app, data) {
+                (Some(app), Some(data)) => (Owner::App(app), data.part(), None),
+                (Some(app), None) => {
+                    let (release, part) = released(&name, &app)?;
+                    let is_live = answer.live.contains(release);
+                    (Owner::App(app), part, (!is_live).then_some(", not live"))
                 }
-                ("memory", [used, total]) => report.memory = Usage::read(used, total)?,
-                ("disk", [used, total]) => report.disk = Usage::read(used, total)?,
-                ("docker", ["Images", size]) => report.images = Bytes::read(size)?,
-                ("docker", ["Build Cache", size]) => report.build_cache = Bytes::read(size)?,
-                ("proxy", [image]) => is_proxy_behind = proxy::is_behind(image),
-                ("live", [release]) => {
-                    live.insert(*release);
+                (None, _) if name == "goshen-proxy" => {
+                    (Owner::Goshen, Part::Container("proxy".to_owned()), update)
                 }
-                ("usage", [_, "--", _]) => {}
-                ("usage", [container, processor, memory]) => {
-                    let (used, _) = memory.split_once(" / ").context("Unexpected memory use")?;
-                    let processor = number(processor.trim_end_matches('%'))?;
-                    running.insert(*container, (processor, Bytes::read(used)?));
-                }
-                _ => {}
+                (None, _) => (Owner::Someone, Part::Container(name), None),
+            };
+            let group = report.groups.entry(owner).or_default();
+            group.domain = domain.or(group.domain.take());
+            let resources = group.parts.entry(part).or_default();
+            resources.usage = usage;
+            resources.status = status + note.unwrap_or_default();
+        }
+        for Volume {
+            app,
+            data,
+            size,
+            is_used,
+        } in answer.volumes
+        {
+            let resources = report.part(app, data.part());
+            resources.data = Some(size);
+            if !is_used {
+                "Not in use".clone_into(&mut resources.status);
             }
         }
+        for Backups {
+            app,
+            last,
+            is_failing,
+        } in answer.backups
+        {
+            let last = last.map_or("No copy yet".to_owned(), |last| format!("Last copy {last}"));
+            let note = if is_failing { ", last try failed" } else { "" };
+            report.part(app, Part::Backups).status = last + note;
+        }
+        Ok(report)
+    }
 
-        for (key, values) in &rows {
-            match (*key, &values[..]) {
-                ("container", [container, app, role, engine, series, domain, state]) => {
-                    let usage = running.get(container);
-                    let mut status = (*state).to_owned();
-                    let (owner, part) = match (*app, *role) {
-                        ("", _) if *container == "goshen-proxy" => {
-                            if is_proxy_behind {
-                                status += ", goshen deploy will update it";
-                            }
-                            (Owner::Goshen, Part::Container("proxy".to_owned()))
-                        }
-                        ("", _) => (Owner::Someone, Part::Container((*container).to_owned())),
-                        (_, "database") => {
-                            let title = database(engine)?.title(series);
-                            (Owner::app(app)?, Part::Data(title))
-                        }
-                        _ => {
-                            let (release, part) = released(container, app)?;
-                            if !live.contains(release) {
-                                status += ", not live";
-                            }
-                            (Owner::app(app)?, part)
-                        }
-                    };
-                    let group = report.groups.entry(owner).or_default();
-                    if !domain.is_empty() {
-                        group.domain = Some(checked(domain)?);
-                    }
-                    let resources = group.parts.entry(part).or_default();
-                    resources.processor =
-                        usage.map(|(processor, _)| processor / report.processor.cores);
-                    resources.memory = usage.map(|(_, memory)| *memory);
-                    resources.status = status;
-                }
-                ("volume", [app, engine, series, size, containers]) if !app.is_empty() => {
-                    let part = Part::Data(database(engine)?.title(series));
-                    let group = report.groups.entry(Owner::app(app)?).or_default();
-                    let resources = group.parts.entry(part).or_default();
-                    resources.data = Some(Bytes::read(size)?);
-                    if *containers == "0" {
-                        "Not in use".clone_into(&mut resources.status);
-                    }
-                }
-                ("backup", [app, last, result]) => {
-                    let mut status = if last.is_empty() {
-                        "No copy yet".to_owned()
-                    } else {
-                        format!("Last copy {}", checked::<Moment>(last)?)
-                    };
-                    if *result == "failed" {
-                        status += ", last try failed";
-                    }
-                    let group = report.groups.entry(Owner::app(app)?).or_default();
-                    group.parts.entry(Part::Backups).or_default().status = status;
-                }
-                _ => {}
-            }
-        }
-        let is_set_up = report.groups.contains_key(&Owner::Goshen);
-        Ok(is_set_up.then_some(report))
+    fn part(&mut self, app: Name, part: Part) -> &mut Resources {
+        let group = self.groups.entry(Owner::App(app)).or_default();
+        group.parts.entry(part).or_default()
     }
 }
 
-fn released<'a>(container: &'a str, app: &str) -> Result<(&'a str, Part)> {
+fn released<'a>(container: &'a str, app: &Name) -> Result<(&'a str, Part)> {
     const TIME_LENGTH: usize = 14;
-    let unexpected = || format!("The server has an unknown container, {container}");
-    let release_length = "goshen-".len() + app.len() + "-".len() + TIME_LENGTH;
+    let length = format!("goshen-{app}-").len() + TIME_LENGTH;
     let (release, worker) = container
-        .split_at_checked(release_length)
-        .with_context(unexpected)?;
+        .split_at_checked(length)
+        .with_context(|| format!("The server has an unknown container, {container}"))?;
     let owned = release.to_owned();
     let part = match worker.strip_prefix('-') {
         Some(name) => Part::Worker {
@@ -238,50 +258,30 @@ fn released<'a>(container: &'a str, app: &str) -> Result<(&'a str, Part)> {
     Ok((release, part))
 }
 
-fn checked<T: std::str::FromStr<Err = String>>(text: &str) -> Result<T> {
-    text.parse().map_err(|problem: String| anyhow!(problem))
-}
-
-fn number(text: &str) -> Result<f64> {
-    text.parse()
-        .with_context(|| format!("The server sent \"{text}\" where a number belongs"))
-}
-
-impl Owner {
-    fn app(name: &str) -> Result<Self> {
-        Ok(Self::App(checked(name)?))
+impl Data {
+    fn part(&self) -> Part {
+        Part::Data(self.id.title(&self.series))
     }
 }
 
-impl Usage {
-    fn read(used: &str, total: &str) -> Result<Self> {
-        Ok(Self {
-            used: Bytes(number(used)?),
-            total: Bytes(number(total)?),
-        })
+impl TryFrom<String> for Bytes {
+    type Error = String;
+
+    fn try_from(text: String) -> std::result::Result<Self, String> {
+        bytes(&text)
+            .map(Self)
+            .ok_or_else(|| format!("\"{text}\" isn't a size"))
     }
 }
 
-impl Bytes {
-    fn read(text: &str) -> Result<Self> {
-        let unit_start = text
-            .find(|character: char| character.is_ascii_alphabetic())
-            .unwrap_or(text.len());
-        let (amount, unit) = text.split_at(unit_start);
-        let size = match unit {
-            "B" => 1.0,
-            "kB" => 1e3,
-            "MB" => 1e6,
-            "GB" => 1e9,
-            "TB" => 1e12,
-            "KiB" => 1024.0,
-            "MiB" => 1024.0 * 1024.0,
-            "GiB" => 1024.0 * 1024.0 * 1024.0,
-            "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-            _ => bail!("The server sent \"{text}\" where a size belongs"),
-        };
-        Ok(Self(number(amount)? * size))
-    }
+fn bytes(text: &str) -> Option<f64> {
+    let (amount, unit) = text.split_at(text.find(char::is_alphabetic)?);
+    let scale: f64 = if unit.contains('i') { 1024.0 } else { 1000.0 };
+    let power = ["B", "K", "M", "G", "T"]
+        .into_iter()
+        .zip(0..)
+        .find_map(|(prefix, power)| unit.to_uppercase().starts_with(prefix).then_some(power))?;
+    Some(amount.parse::<f64>().ok()? * scale.powi(power))
 }
 
 impl fmt::Display for Bytes {
@@ -300,7 +300,7 @@ impl fmt::Display for Bytes {
     }
 }
 
-impl fmt::Display for Usage {
+impl fmt::Display for Amount {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} of {}", self.used, self.total)
     }
@@ -326,7 +326,7 @@ impl Part {
     }
 }
 
-impl fmt::Display for Report {
+impl fmt::Display for Answer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Processor { percent, cores } = self.processor;
         let plural = if cores == 1.0 { "" } else { "s" };
@@ -335,10 +335,15 @@ impl fmt::Display for Report {
         writeln!(formatter, "  Memory  {}", self.memory)?;
         writeln!(
             formatter,
-            "  Disk    {}, with {} of images and {} of build cache\n",
+            "  Disk    {}, with {} of images and {} of build cache",
             self.disk, self.images, self.build_cache
-        )?;
+        )
+    }
+}
 
+impl fmt::Display for Report {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(formatter, "{}", self.server)?;
         let width = self
             .groups
             .values()
@@ -357,11 +362,12 @@ impl fmt::Display for Report {
                 None => writeln!(formatter, "  {owner}")?,
             }
             for (part, resources) in &group.parts {
+                let usage = resources.usage.as_ref();
                 let line = format!(
                     "    {:width$}  {:>6}  {:>7}  {:>7}  {}",
                     part.title(),
-                    shown(resources.processor.map(|percent| format!("{percent:.1}%"))),
-                    shown(resources.memory),
+                    shown(usage.map(|usage| format!("{:.1}%", usage.processor))),
+                    shown(usage.map(|usage| usage.memory)),
                     shown(resources.data),
                     resources.status
                 );
@@ -376,44 +382,46 @@ fn shown(value: Option<impl fmt::Display>) -> String {
     value.map_or_else(String::new, |value| value.to_string())
 }
 
-fn database(name: &str) -> Result<DatabaseId> {
-    DatabaseId::from_key(name)
-        .with_context(|| format!("The server has an unknown database, {name}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SERVER: &str = r#"
+proxy = "caddy:2.0.0-alpine"
+processor = { percent = 4, cores = 2 }
+system = "Ubuntu 24.04.5 LTS"
+memory = { used = "2000000000B", total = "4000000000B" }
+disk = { used = "18000000000B", total = "75000000000B" }
+images = "3.214GB"
+build_cache = "0B"
+live = ["goshen-shop-20260102030405", ]
+"#;
+
     #[test]
     fn a_report_says_what_everything_on_the_server_uses() {
-        let answer = "\
-usage=goshen-shop-20260102030405\t3.00%\t100MiB / 3.8GiB
-usage=goshen-shop-postgres\t1.00%\t1.5GiB / 3.8GiB
-usage=goshen-shop-20260102030405-emails\t--\t-- / --
-processor=4\t2
-system=Ubuntu 24.04.5 LTS
-memory=2000000000\t4000000000
-disk=18000000000\t75000000000
-container=goshen-shop-20260102030405\tshop\tweb\t\t\tmyapp.com\tUp 3 days
-container=goshen-shop-20260102030405-emails\tshop\tworker\t\t\tmyapp.com\tRestarting (1) 2 seconds ago
-container=goshen-shop-20260102030400\tshop\tweb\t\t\tmyapp.com\tExited (0) 1 second ago
-container=goshen-shop-postgres\tshop\tdatabase\tpostgres\t19\t\tUp 5 days
-container=goshen-proxy\t\t\t\t\t\tUp 9 days
-container=registry\t\t\t\t\t\tUp 9 days
-live=goshen-shop-20260102030405
-proxy=caddy:2.0.0-alpine
-docker=Images\t3.214GB
-docker=Containers\t4.096kB
-docker=Build Cache\t0B
-volume=\t\t\t12kB\t1
-volume=shop\tpostgres\t19\t1.25GB\t1
-volume=shop\tstorage\t1\t40MB\t2
-volume=blog\tredis.cache\t8\t512B\t0
-backup=blog\t\tfailed
-backup=shop\t2026-01-31T03-15-09Z\tinactive
-";
-        let report = Report::read(answer).unwrap().unwrap().to_string();
+        let answer = SERVER.to_owned()
+            + r#"
+usage."goshen-shop-20260102030405" = { processor = 3.00, memory = "100MiB" }
+usage."goshen-shop-postgres" = { processor = 1.00, memory = "1.5GiB" }
+containers = [
+  { name = "goshen-shop-20260102030405", app = "shop", domain = "myapp.com", status = "Up 3 days" },
+  { name = "goshen-shop-20260102030405-emails", app = "shop", domain = "myapp.com", status = "Restarting (1) 2 seconds ago" },
+  { name = "goshen-shop-20260102030400", app = "shop", domain = "myapp.com", status = "Exited (0) 1 second ago" },
+  { name = "goshen-shop-postgres", app = "shop", data = { id = "postgres", series = "19" }, status = "Up 5 days" },
+  { name = "goshen-proxy", status = "Up 9 days" },
+  { name = "registry", status = "Up 9 days" },
+]
+volumes = [
+  { app = "shop", data = { id = "postgres", series = "19" }, size = "1.25GB", is_used = true },
+  { app = "shop", data = { id = "storage", series = "1" }, size = "40MB", is_used = true },
+  { app = "blog", data = { id = "redis.cache", series = "8" }, size = "512B", is_used = false },
+]
+backups = [
+  { app = "blog", is_failing = true },
+  { app = "shop", last = "2026-01-31T03-15-09Z" },
+]
+"#;
+        let report = Report::read(&answer).unwrap().to_string();
         let expected = "\
 Ubuntu 24.04.5 LTS
 
@@ -442,19 +450,10 @@ Ubuntu 24.04.5 LTS
 
     #[test]
     fn an_app_already_at_an_ip_address_is_still_shown() {
-        let answer = "\
-container=goshen-shop-20260102030405\tshop\tweb\t\t\t203.0.113.10\tUp 3 days
-container=goshen-proxy\t\t\t\t\t\tUp 9 days
-";
-        let report = Report::read(answer).unwrap().unwrap().to_string();
+        let answer = SERVER.to_owned()
+            + r#"containers = [{ name = "goshen-shop-20260102030405", app = "shop", domain = "203.0.113.10", status = "Up" }]"#;
+        let report = Report::read(&answer).unwrap().to_string();
         assert!(report.contains("shop  203.0.113.10"), "{report}");
-    }
-
-    #[test]
-    fn a_server_without_the_proxy_is_not_set_up() {
-        for answer in ["", "container=registry\t\t\t\t\t\tUp 9 days\n"] {
-            assert!(Report::read(answer).unwrap().is_none(), "{answer}");
-        }
     }
 
     #[test]
@@ -466,8 +465,8 @@ container=goshen-proxy\t\t\t\t\t\tUp 9 days
             ("1KiB", "1.0 kB"),
             ("7.816GiB", "8.4 GB"),
         ] {
-            assert_eq!(Bytes::read(text).unwrap().to_string(), shown);
+            assert_eq!(Bytes::try_from(text.to_owned()).unwrap().to_string(), shown);
         }
-        assert!(Bytes::read("N/A").is_err());
+        assert!(Bytes::try_from("N/A".to_owned()).is_err());
     }
 }
