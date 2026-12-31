@@ -8,19 +8,17 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
-use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
+use regex_lite::Regex;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::database::{Database, DatabaseId, Engine, Link};
 
 pub const FILE: &str = "goshen.toml";
 
-const SCHEMA: &str = "https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json";
-
 const SQLITE_FOLDER: &str = "/data";
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -29,47 +27,40 @@ pub struct Config {
     /// The server's address, such as 203.0.113.10 or ubuntu@203.0.113.10. A host from your SSH config works too
     pub server: Server,
     /// The app's website
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<Web>,
     /// Programs that run beside the website, each with a name and its command
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub workers: BTreeMap<Name, String>,
     /// A Postgres database. The app gets its address in DATABASE_URL
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub postgres: Option<Section>,
     /// A MySQL database. The app gets its address in DATABASE_URL
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub mysql: Option<Section>,
     /// A SQLite database in /data. The app gets its address in DATABASE_URL
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sqlite: Option<Sqlite>,
     /// A Redis database. The app gets its address in REDIS_URL
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub redis: Option<Section>,
     /// Nightly backups of the app's databases and storage
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub backups: Option<Backups>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, expecting = "a [backups] section")]
 pub struct Backups {
     /// Where to send backups, such as https://s3.us-east-1.amazonaws.com/my-backups
     pub bucket: Bucket,
     /// An age public key to encrypt backups with
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient: Option<Recipient>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(into = "toml::Table")]
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "toml::Table")]
 pub struct Section {
     unnamed: Option<Origin>,
     named: BTreeMap<Name, Origin>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(try_from = "Settings")]
 enum Origin {
     Own(Version),
@@ -100,191 +91,68 @@ impl TryFrom<Settings> for Origin {
     }
 }
 
-impl<'de> Deserialize<'de> for Section {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        deserializer.deserialize_map(SectionVisitor)
+impl TryFrom<toml::Table> for Section {
+    type Error = toml::de::Error;
+
+    fn try_from(section: toml::Table) -> std::result::Result<Self, Self::Error> {
+        let (named, settings): (toml::Table, toml::Table) =
+            section.into_iter().partition(|(_, value)| value.is_table());
+        let unnamed = (named.is_empty() || !settings.is_empty())
+            .then(|| settings.try_into())
+            .transpose()?;
+        let named = named.try_into()?;
+        Ok(Self { unnamed, named })
     }
 }
 
-struct SectionVisitor;
-
-impl<'de> Visitor<'de> for SectionVisitor {
-    type Value = Section;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a section with version or from in it")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(
-        self,
-        mut entries: A,
-    ) -> std::result::Result<Section, A::Error> {
-        let mut settings = None;
-        let mut named = BTreeMap::new();
-        while let Some(key) = entries.next_key::<String>()? {
-            entries.next_value_seed(SectionEntry {
-                key,
-                settings: &mut settings,
-                named: &mut named,
-            })?;
-        }
-        let unnamed = if settings.is_none() && !named.is_empty() {
-            None
-        } else {
-            let settings = settings.unwrap_or_default();
-            Some(Origin::try_from(settings).map_err(A::Error::custom)?)
-        };
-        Ok(Section { unnamed, named })
-    }
-}
-
-struct SectionEntry<'a> {
-    key: String,
-    settings: &'a mut Option<Settings>,
-    named: &'a mut BTreeMap<Name, Origin>,
-}
-
-impl<'de> DeserializeSeed<'de> for SectionEntry<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> std::result::Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for SectionEntry<'_> {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("text in quotes")
-    }
-
-    fn visit_str<E: de::Error>(self, text: &str) -> std::result::Result<(), E> {
-        let settings = self.settings.get_or_insert_default();
-        match self.key.as_str() {
-            "version" => settings.version = Some(text.parse().map_err(E::custom)?),
-            "from" => settings.from = Some(text.parse().map_err(E::custom)?),
-            key => return Err(E::unknown_field(key, &["version", "from"])),
-        }
-        Ok(())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, table: A) -> std::result::Result<(), A::Error> {
-        let name = Name::try_from(self.key).map_err(A::Error::custom)?;
-        let origin = Origin::deserialize(MapAccessDeserializer::new(table))?;
-        self.named.insert(name, origin);
-        Ok(())
-    }
-}
-
-impl From<Section> for toml::Table {
-    fn from(section: Section) -> Self {
-        let mut table = section.unnamed.map(Self::from).unwrap_or_default();
-        for (name, origin) in section.named {
-            table.insert(name.0, toml::Value::Table(origin.into()));
-        }
-        table
-    }
-}
-
-impl From<Origin> for toml::Table {
-    fn from(origin: Origin) -> Self {
-        let (key, value) = match origin {
-            Origin::Own(version) => ("version", version.0),
-            Origin::Shared(app) => ("from", app.0),
-        };
-        Self::from_iter([(key.to_owned(), toml::Value::String(value))])
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, expecting = "a [sqlite] section")]
 pub struct Sqlite {}
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, expecting = "a [web] section")]
 pub struct Web {
     /// The website's domain, such as myapp.com
     pub domain: Domain,
     /// Other domains that redirect to it, such as www.myapp.com
-    #[serde(
-        default,
-        deserialize_with = "domain_list",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, deserialize_with = "domain_list")]
     pub redirects: Vec<Domain>,
     /// A published image to run instead of building the app, such as nginx:1.31
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<Image>,
     /// A folder in the container that keeps its files between deploys, such as /app/uploads
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<Storage>,
     /// The folder to build from, when the app needs files from outside its own, such as ../..
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<PathBuf>,
     /// The port the app listens on. The default is the one the Dockerfile exposes, or 3000
-    #[serde(
-        default,
-        deserialize_with = "port",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "port")]
     pub port: Option<NonZeroU16>,
     /// A command to run before each new version goes live, such as a database migration
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
     /// Values the Dockerfile takes as ARGs. They're saved in Git and the image, so never put a secret here
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub build: BTreeMap<Variable, String>,
 }
 
 fn domain_list<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Vec<Domain>, D::Error> {
-    struct List;
-
-    impl<'de> Visitor<'de> for List {
-        type Value = Vec<Domain>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a list, such as [\"www.myapp.com\"]")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(
-            self,
-            domains: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
-            Vec::deserialize(SeqAccessDeserializer::new(domains))
-        }
+    let domains = toml::Value::deserialize(deserializer)?;
+    if !domains.is_array() {
+        return Err(D::Error::custom(
+            "expected a list, such as [\"www.myapp.com\"]",
+        ));
     }
-
-    deserializer.deserialize_seq(List)
+    domains.try_into().map_err(D::Error::custom)
 }
 
 fn port<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<NonZeroU16>, D::Error> {
-    struct Port;
-
-    impl Visitor<'_> for Port {
-        type Value = NonZeroU16;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a number from 1 to 65535, without quotes")
-        }
-
-        fn visit_i64<E: de::Error>(self, number: i64) -> std::result::Result<Self::Value, E> {
-            u16::try_from(number)
-                .and_then(NonZeroU16::try_from)
-                .map_err(|_| E::invalid_value(Unexpected::Signed(number), &self))
-        }
-    }
-
-    deserializer.deserialize_i64(Port).map(Some)
+    NonZeroU16::deserialize(deserializer)
+        .map(Some)
+        .map_err(|_| D::Error::custom("expected a number from 1 to 65535, without quotes"))
 }
 
 impl Web {
@@ -325,51 +193,13 @@ impl Config {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context(format!("Can't read {FILE}")),
         };
-        let config: Self =
-            toml::from_str(&text).with_context(|| format!("{FILE} has a mistake"))?;
-        config.check()?;
-        Ok(Some(config))
+        Self::parse(&text).map(Some)
     }
 
-    pub fn new(
-        name: Name,
-        server: Server,
-        domain: Option<Domain>,
-        engines: &[Engine],
-    ) -> Result<Self> {
-        let versioned = |engine: Engine| {
-            engines.contains(&engine).then(|| Section {
-                unnamed: Some(Origin::Own(Version(engine.newest_version().to_owned()))),
-                named: BTreeMap::new(),
-            })
-        };
-        let config = Self {
-            name,
-            server,
-            web: domain.map(|domain| Web {
-                domain,
-                redirects: Vec::new(),
-                image: None,
-                storage: None,
-                context: None,
-                port: None,
-                migrate: None,
-                build: BTreeMap::new(),
-            }),
-            workers: BTreeMap::new(),
-            postgres: versioned(Engine::Postgres),
-            mysql: versioned(Engine::Mysql),
-            sqlite: engines.contains(&Engine::Sqlite).then_some(Sqlite {}),
-            redis: versioned(Engine::Redis),
-            backups: None,
-        };
+    pub fn parse(text: &str) -> Result<Self> {
+        let config: Self = toml::from_str(text).with_context(|| format!("{FILE} has a mistake"))?;
         config.check()?;
         Ok(config)
-    }
-
-    pub fn to_text(&self) -> Result<String> {
-        let settings = toml::to_string(self).context("Can't write the settings as TOML")?;
-        Ok(format!("#:schema {SCHEMA}\n\n{settings}"))
     }
 
     fn check(&self) -> Result<()> {
@@ -525,8 +355,20 @@ impl Config {
     }
 }
 
+const NAME: &str = "[a-z]([a-z0-9-]{0,38}[a-z0-9])?";
+const HOST: &str = r"LABEL(\.LABEL)+";
+const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+
+fn matches(text: &str, pattern: &str) -> bool {
+    let pattern = pattern
+        .replace("NAME", NAME)
+        .replace("HOST", HOST)
+        .replace("LABEL", LABEL);
+    Regex::new(&format!(r"\A(?:{pattern})\z")).is_ok_and(|regex| regex.is_match(text))
+}
+
 macro_rules! checked_text {
-    ($type:ident, $is_valid:ident, $rule:literal) => {
+    ($type:ident, $is_valid:expr, $rule:literal) => {
         #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
         #[cfg_attr(test, derive(schemars::JsonSchema))]
         #[serde(try_from = "String")]
@@ -542,7 +384,8 @@ macro_rules! checked_text {
             type Error = String;
 
             fn try_from(text: String) -> std::result::Result<Self, String> {
-                if $is_valid(&text) {
+                let is_valid: fn(&str) -> bool = $is_valid;
+                if is_valid(&text) {
                     Ok(Self(text))
                 } else {
                     Err(format!("\"{text}\" won't work: {}", $rule))
@@ -568,12 +411,12 @@ macro_rules! checked_text {
 
 checked_text!(
     Name,
-    is_name,
+    |text| matches(text, "NAME"),
     "a name is up to 40 lowercase letters, numbers and dashes, starting with a letter"
 );
 checked_text!(
     Domain,
-    is_domain,
+    |text| is_host(text) && text.parse::<Ipv4Addr>().is_err(),
     "a domain is a name such as myapp.com or shop.myapp.com, not an IP address, in lowercase with no https:// or path"
 );
 checked_text!(
@@ -583,49 +426,42 @@ checked_text!(
 );
 checked_text!(
     Server,
-    is_server,
+    |text| matches(text, r"(\w[\w.-]*@)?\w[\w.-]*"),
     "a server is an address SSH can reach, such as 203.0.113.10 or ubuntu@203.0.113.10"
 );
-
 checked_text!(
     Image,
-    is_image,
+    |text| matches(text, "[A-Za-z0-9][A-Za-z0-9._/:@-]*"),
     "an image looks like nginx:1.31 or ghcr.io/owner/app:2"
 );
-
 checked_text!(
     Storage,
-    is_storage,
+    |text| matches(text, r"(/(\.*[\w-][\w.-]*|\.{3,}))+"),
     "storage is a folder's full path in the container, such as /app/uploads"
 );
-
 checked_text!(
     Part,
-    is_part,
+    |text| matches(text, r"NAME(\.NAME)*"),
     "a part is web, a worker's name or a database, such as postgres"
 );
-
 checked_text!(
     Version,
-    is_version,
+    |text| text.len() <= 20 && matches(text, "[0-9]+(\\.[0-9]+)*"),
     "a version is numbers separated by dots, such as 19 or 9.7"
 );
-
 checked_text!(
     Variable,
-    is_variable,
+    |text| matches(text, "[A-Za-z_][A-Za-z0-9_]*"),
     "a variable's name is letters, numbers and underscores, and doesn't start with a number"
 );
-
 checked_text!(
     Bucket,
     is_bucket,
     "a bucket is its storage service's address and its name, such as https://s3.us-east-1.amazonaws.com/my-backups"
 );
-
 checked_text!(
     Recipient,
-    is_recipient,
+    |text| matches(text, "age1[a-z0-9]+"),
     "a recipient is an age public key, which starts with age1"
 );
 
@@ -663,103 +499,17 @@ impl Server {
     }
 }
 
-fn is_name(text: &str) -> bool {
-    text.len() <= 40
-        && text.starts_with(|first: char| first.is_ascii_lowercase())
-        && !text.ends_with('-')
-        && text.chars().all(is_label_character)
-}
-
-fn is_part(text: &str) -> bool {
-    text.split('.').all(is_name)
-}
-
-fn is_domain(text: &str) -> bool {
-    is_host(text) && text.parse::<Ipv4Addr>().is_err()
-}
-
 fn is_host(text: &str) -> bool {
-    text.len() <= 253
-        && text.contains('.')
-        && text.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.chars().all(is_label_character)
-        })
-}
-
-fn is_image(text: &str) -> bool {
-    text.starts_with(|first: char| first.is_ascii_alphanumeric())
-        && text
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "._/:@-".contains(character))
+    text.len() <= 253 && matches(text, "HOST")
 }
 
 fn is_bucket(text: &str) -> bool {
-    let address = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"));
-    let Some((host, bucket)) = address.and_then(|address| address.split_once('/')) else {
-        return false;
-    };
-    let (host, port) = host.split_once(':').unwrap_or((host, "443"));
-    is_host(host)
-        && port.parse::<NonZeroU16>().is_ok()
-        && (3..=63).contains(&bucket.len())
-        && bucket.starts_with(|first: char| first.is_ascii_alphanumeric())
-        && bucket
-            .chars()
-            .all(|character| is_label_character(character) || character == '.')
-}
-
-fn is_recipient(text: &str) -> bool {
-    text.strip_prefix("age1").is_some_and(|key| {
-        !key.is_empty()
-            && key
-                .chars()
-                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
-    })
-}
-
-fn is_storage(text: &str) -> bool {
-    text.strip_prefix('/').is_some_and(|path| {
-        path.split('/').all(|part| {
-            !["", ".", ".."].contains(&part)
-                && part
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character))
-        })
-    })
-}
-
-fn is_version(text: &str) -> bool {
-    text.len() <= 20
-        && text.split('.').all(|part| {
-            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
-        })
-}
-
-pub fn is_variable(text: &str) -> bool {
-    text.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
-        && text
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-fn is_label_character(character: char) -> bool {
-    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
-}
-
-fn is_server(text: &str) -> bool {
-    let (user, host) = text.split_once('@').unwrap_or(("root", text));
-    [user, host].iter().all(|part| {
-        part.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
-            && part
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || ".-_".contains(character))
-    })
+    let port = text
+        .split(':')
+        .nth(2)
+        .and_then(|rest| rest.split('/').next());
+    matches(text, "https?://HOST(:[0-9]+)?/[a-z0-9][a-z0-9.-]{2,62}")
+        && port.is_none_or(|port| port.parse::<NonZeroU16>().is_ok())
 }
 
 #[cfg(test)]
@@ -783,7 +533,8 @@ mod tests {
         }
     }
 
-    fn remove_null(schema: &mut Schema) {
+    fn remove_defaults(schema: &mut Schema) {
+        schema.remove("default");
         if let Some(kinds) = schema.get_mut("type")
             && let Some([kind, _null]) = kinds.as_array().map(Vec::as_slice)
         {
@@ -795,7 +546,7 @@ mod tests {
     fn the_published_schema_matches_the_settings() {
         let schema = SchemaSettings::draft07()
             .with(|settings| settings.inline_subschemas = true)
-            .with_transform(RecursiveTransform(remove_null))
+            .with_transform(RecursiveTransform(remove_defaults))
             .into_generator()
             .into_root_schema_for::<Config>();
         let current = serde_json::to_string_pretty(&schema).unwrap() + "\n";
@@ -809,10 +560,10 @@ mod tests {
     #[test]
     fn names_are_safe_to_use_for_containers_and_files() {
         for name in ["my-app", "a", "app2"] {
-            assert!(is_name(name), "{name}");
+            assert!(name.parse::<Name>().is_ok(), "{name}");
         }
         for name in ["", "My-App", "2app", "-app", "app-", "a/b", "a b", "../app"] {
-            assert!(!is_name(name), "{name}");
+            assert!(name.parse::<Name>().is_err(), "{name}");
         }
     }
 
@@ -823,7 +574,7 @@ mod tests {
             "www.my-app.co.uk",
             "my-app.203-0-113-10.sslip.io",
         ] {
-            assert!(is_domain(domain), "{domain}");
+            assert!(domain.parse::<Domain>().is_ok(), "{domain}");
         }
         for domain in [
             "",
@@ -836,24 +587,24 @@ mod tests {
             "*.myapp.com",
             "203.0.113.10",
         ] {
-            assert!(!is_domain(domain), "{domain}");
+            assert!(domain.parse::<Domain>().is_err(), "{domain}");
         }
     }
 
     #[test]
     fn servers_never_read_as_ssh_options() {
         for server in ["203.0.113.10", "ubuntu@203.0.113.10", "my-server"] {
-            assert!(is_server(server), "{server}");
+            assert!(server.parse::<Server>().is_ok(), "{server}");
         }
         for server in ["", "-oProxyCommand=x", "root@-x", "a b", "a@b@c"] {
-            assert!(!is_server(server), "{server}");
+            assert!(server.parse::<Server>().is_err(), "{server}");
         }
     }
 
     #[test]
     fn images_never_add_to_the_dockerfile() {
         for image in ["nginx", "nginx:1.31", "ghcr.io/owner/app@sha256:0a1b"] {
-            assert!(is_image(image), "{image}");
+            assert!(image.parse::<Image>().is_ok(), "{image}");
         }
         for image in [
             "",
@@ -862,17 +613,17 @@ mod tests {
             "--platform=x",
             "$IMAGE",
         ] {
-            assert!(!is_image(image), "{image}");
+            assert!(image.parse::<Image>().is_err(), "{image}");
         }
     }
 
     #[test]
     fn storage_is_one_folder_and_never_all_of_the_container() {
         for path in ["/data", "/home/node/.n8n"] {
-            assert!(is_storage(path), "{path}");
+            assert!(path.parse::<Storage>().is_ok(), "{path}");
         }
         for path in ["", "/", "data", "/data/", "/a/../..", "/data:ro", "/a b"] {
-            assert!(!is_storage(path), "{path}");
+            assert!(path.parse::<Storage>().is_err(), "{path}");
         }
     }
 
@@ -930,7 +681,7 @@ mod tests {
             "https://s3.eu-west-2.amazonaws.com/my backups",
             "https://s3.eu-west-2.amazonaws.com/..",
         ] {
-            assert!(!is_bucket(bucket), "{bucket}");
+            assert!(bucket.parse::<Bucket>().is_err(), "{bucket}");
         }
     }
 
@@ -975,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mistake_is_shown_on_its_own_line_in_plain_words() {
+    fn a_mistake_is_shown_where_it_is_in_plain_words() {
         for (settings, line, reason) in [
             (
                 r#"port = "3000""#,
@@ -994,20 +745,19 @@ mod tests {
                 r#"redirects = ["a"]"#,
                 "a domain is a name",
             ),
-            ("[postgres]\nversion = 19", "version = 19", "text in quotes"),
             (
                 "[postgres]\nversion = \"new\"",
-                "version = \"new\"",
+                "[postgres]",
                 "a version is numbers",
             ),
             (
                 "[redis]\nvresion = \"8\"",
-                "vresion = \"8\"",
+                "[redis]",
                 "unknown field `vresion`",
             ),
             (
                 "[redis.old]\nvresion = \"8\"",
-                "vresion = \"8\"",
+                "[redis.old]",
                 "unknown field `vresion`",
             ),
             (
@@ -1023,6 +773,41 @@ mod tests {
             let error = toml::from_str::<Config>(&text).unwrap_err().to_string();
             assert!(error.contains(&format!("| {line}\n")), "{line}: {error}");
             assert!(error.contains(reason), "{line}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_database_setting_of_the_wrong_type_is_never_ignored() {
+        for value in ["19", "19.1", "true", "[\"19\"]", "1979-05-27", "\"\""] {
+            for (section, place) in [
+                ("[postgres]\nversion", "in `version`"),
+                ("[mysql]\nversion", "in `version`"),
+                ("[redis]\nversion", "in `version`"),
+                ("[redis]\nfrom", "in `from`"),
+                ("[postgres.reports]\nversion", "in `reports.version`"),
+                (
+                    "[postgres.reports]\nfrom = \"shop\"\n[postgres]\nversion",
+                    "in `version`",
+                ),
+            ] {
+                let error = toml::from_str::<Config>(&format!(
+                    "name = \"my-app\"\nserver = \"203.0.113.10\"\n{section} = {value}"
+                ))
+                .unwrap_err()
+                .to_string();
+                assert!(error.contains(place), "{section} = {value}: {error}");
+            }
+        }
+        for section in [
+            "postgres = \"19\"",
+            "postgres = 19",
+            "[[postgres]]\nversion = \"19\"",
+            "sqlite = true",
+            "[sqlite]\nversion = \"3\"",
+            "[backups]\nbucket = 5",
+        ] {
+            let text = format!("name = \"my-app\"\nserver = \"203.0.113.10\"\n{section}");
+            assert!(toml::from_str::<Config>(&text).is_err(), "{section}");
         }
     }
 

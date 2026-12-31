@@ -13,7 +13,7 @@ pub enum Engine {
 }
 
 impl Engine {
-    const DATABASES: [Self; 4] = [Self::Postgres, Self::Mysql, Self::Sqlite, Self::Redis];
+    pub const DATABASES: [Self; 4] = [Self::Postgres, Self::Mysql, Self::Sqlite, Self::Redis];
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::DATABASES

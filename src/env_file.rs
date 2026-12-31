@@ -3,7 +3,7 @@ use std::str::Chars;
 
 use anyhow::{Result, bail};
 
-use crate::config::is_variable;
+use crate::config::Variable;
 
 pub fn parse(text: &str) -> Result<Vec<(String, String)>> {
     let mut variables = Vec::new();
@@ -35,7 +35,7 @@ fn variable(rest: &mut Peekable<Chars>) -> Result<(String, String)> {
     }
     let key = key.trim();
     let key = key.strip_prefix("export ").unwrap_or(key).trim().to_owned();
-    if rest.next() != Some('=') || !is_variable(&key) {
+    if rest.next() != Some('=') || key.parse::<Variable>().is_err() {
         bail!("Each line needs to look like KEY=value, but one starts with \"{key}\"");
     }
     while rest.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
