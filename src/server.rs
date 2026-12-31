@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
+use serde::Deserialize;
 
 use crate::backup::Moment;
-use crate::config::Name;
+use crate::config::{Bucket, Name, Recipient, Server};
 use crate::database::DatabaseId;
 
 pub const INSPECT: &str = concat!(
@@ -9,36 +10,70 @@ pub const INSPECT: &str = concat!(
     include_str!("server/inspect.sh")
 );
 
-#[derive(Default)]
+#[derive(Deserialize)]
 pub struct State {
-    pub system: String,
-    pub proxy: Option<String>,
-    pub web_listeners: Vec<String>,
+    pub setup: Setup,
     pub app: Option<LiveApp>,
-    pub used: Vec<DatabaseId>,
-    pub running: Vec<(DatabaseId, String)>,
-    pub clients: Vec<(DatabaseId, Name)>,
+    #[serde(default)]
+    pub used: Vec<UsedDatabase>,
+    #[serde(default)]
+    pub running: Vec<RunningDatabase>,
+    #[serde(default)]
     pub volumes: Vec<Volume>,
     pub backups: Option<LiveBackups>,
+    #[serde(default)]
     pub variables: Vec<String>,
 }
 
-#[derive(Default)]
-pub struct LiveBackups {
-    pub bucket: String,
-    pub recipient: Option<String>,
-    pub last: Option<(Moment, Vec<DatabaseId>)>,
-    pub is_failing: bool,
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Setup {
+    Blank {
+        system: String,
+        listeners: Vec<String>,
+    },
+    Ready {
+        proxy: String,
+    },
 }
 
+#[derive(Deserialize)]
 pub struct LiveApp {
     pub domain: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct UsedDatabase {
+    pub id: DatabaseId,
+    pub clients: Vec<Name>,
+}
+
+#[derive(Deserialize)]
+pub struct RunningDatabase {
+    pub id: DatabaseId,
+    pub series: String,
+}
+
+#[derive(Deserialize)]
 pub struct Volume {
     pub id: DatabaseId,
     pub series: String,
     pub size: String,
+}
+
+#[derive(Deserialize)]
+pub struct LiveBackups {
+    pub bucket: Bucket,
+    pub recipient: Option<Recipient>,
+    pub last: Option<LastBackup>,
+    #[serde(default)]
+    pub is_failing: bool,
+}
+
+#[derive(Deserialize)]
+pub struct LastBackup {
+    time: Moment,
+    databases: Vec<DatabaseId>,
 }
 
 impl Volume {
@@ -49,90 +84,46 @@ impl Volume {
 
 impl State {
     pub fn read(report: &str) -> Result<Self> {
-        let mut state = Self::default();
-        for (key, value) in report.lines().filter_map(|line| line.split_once('=')) {
-            match key {
-                "system" => value.clone_into(&mut state.system),
-                "proxy" => state.proxy = Some(value.to_owned()),
-                "listener" => state.web_listeners.push(value.to_owned()),
-                "domain" => {
-                    state.app = Some(LiveApp {
-                        domain: (!value.is_empty()).then(|| value.to_owned()),
-                    });
-                }
-                "uses" => state.used.push(database(value)?),
-                "database" => {
-                    let (name, series) = value.split_once(' ').context("Unexpected database")?;
-                    state.running.push((database(name)?, series.to_owned()));
-                }
-                "client" => {
-                    let (name, app) = value.split_once(' ').context("Unexpected client")?;
-                    let app = app.parse().map_err(|problem: String| anyhow!(problem))?;
-                    state.clients.push((database(name)?, app));
-                }
-                "volume" => state.volumes.push(volume(value)?),
-                "backups" => {
-                    let (bucket, recipient) = value.split_once(' ').unwrap_or((value, ""));
-                    state.backups = Some(LiveBackups {
-                        bucket: bucket.to_owned(),
-                        recipient: (!recipient.is_empty()).then(|| recipient.to_owned()),
-                        ..LiveBackups::default()
-                    });
-                }
-                "backup" => {
-                    let (moment, saved) = value.split_once(' ').context("Unexpected backup")?;
-                    let moment = moment.parse().map_err(|problem: String| anyhow!(problem))?;
-                    let saved = saved.split(' ').map(database).collect::<Result<_>>()?;
-                    backups(&mut state)?.last = Some((moment, saved));
-                }
-                "variable" => state.variables.push(value.to_owned()),
-                "backup-failed" => backups(&mut state)?.is_failing = true,
-                _ => {}
-            }
+        toml::from_str(report)
+            .map_err(|error| anyhow!("The server's answer is unexpected: {}", error.message()))
+    }
+
+    pub fn proxy(&self, server: &Server) -> Result<&str> {
+        match &self.setup {
+            Setup::Ready { proxy } => Ok(proxy),
+            Setup::Blank { .. } => Err(not_set_up(server)),
         }
-        Ok(state)
     }
 
     pub fn is_running(&self) -> bool {
         self.app.is_some() || !self.running.is_empty()
     }
 
-    pub fn is_current(&self, volume: &Volume) -> bool {
+    pub fn clients(&self) -> impl Iterator<Item = (&DatabaseId, &Name)> {
+        self.used
+            .iter()
+            .flat_map(|used| used.clients.iter().map(|client| (&used.id, client)))
+    }
+
+    pub fn running_series(&self, id: &DatabaseId) -> Option<&str> {
         self.running
             .iter()
-            .find(|(id, _)| *id == volume.id)
-            .is_none_or(|(_, series)| *series == volume.series)
+            .find(|running| running.id == *id)
+            .map(|running| running.series.as_str())
     }
 
     pub fn backup_of(&self, id: &DatabaseId) -> String {
         self.backups
             .as_ref()
             .and_then(|backups| backups.last.as_ref())
-            .filter(|(_, saved)| saved.contains(id))
+            .filter(|last| last.databases.contains(id))
             .map_or_else(
                 || "Goshen has no backup of it.".to_owned(),
-                |(moment, _)| format!("Its last backup was on {moment}."),
+                |last| format!("Its last backup was on {}.", last.time),
             )
     }
 }
 
-fn backups(state: &mut State) -> Result<&mut LiveBackups> {
-    state.backups.as_mut().context("Unexpected backup")
-}
-
-fn volume(text: &str) -> Result<Volume> {
-    let words: Vec<_> = text.split(' ').collect();
-    let [name, series, size] = words[..] else {
-        return Err(anyhow!("The server described a volume as \"{text}\""));
-    };
-    Ok(Volume {
-        id: database(name)?,
-        series: series.to_owned(),
-        size: size.to_owned(),
-    })
-}
-
-pub fn database(name: &str) -> Result<DatabaseId> {
-    DatabaseId::from_key(name)
-        .with_context(|| format!("The server has an unknown database, {name}"))
+pub fn not_set_up(server: &Server) -> anyhow::Error {
+    anyhow!("{server} isn't set up yet. Run goshen init first.")
 }

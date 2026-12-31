@@ -197,7 +197,7 @@ fn confirm(config: &Config, state: &State, copy: &Copy) -> Result<()> {
         "This replaces {name}'s data with the backup from {} ({}). Anything saved since then is lost for good, and {name} is offline while it runs.",
         copy.moment, copy.size
     );
-    let mut clients: Vec<_> = state.clients.iter().map(|(_, app)| app.as_str()).collect();
+    let mut clients: Vec<_> = state.clients().map(|(_, app)| app.as_str()).collect();
     clients.dedup();
     if !clients.is_empty() {
         eprintln!("These apps use its database too: {}.", clients.join(", "));

@@ -33,7 +33,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             config.server
         );
     }
-    if let Some((database, client)) = state.clients.first() {
+    if let Some((database, client)) = state.clients().next() {
         bail!(
             "{client} uses {name}'s {database}. Remove it from {client}'s goshen.toml and deploy {client} first. Nothing was changed."
         );

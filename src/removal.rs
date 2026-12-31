@@ -51,12 +51,14 @@ pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<
         .volumes
         .iter()
         .filter(|volume| {
-            state.used.contains(&volume.id)
+            state.used.iter().any(|used| used.id == volume.id)
                 && !wanted.iter().any(|database| database.id == volume.id)
-                && state.is_current(volume)
+                && state
+                    .running_series(&volume.id)
+                    .is_none_or(|series| series == volume.series)
         })
         .map(|volume| {
-            if let Some((_, client)) = state.clients.iter().find(|(id, _)| *id == volume.id) {
+            if let Some((_, client)) = state.clients().find(|(id, _)| **id == volume.id) {
                 bail!(
                     "{client} uses {}'s {}, so it has to stay. Remove it from {client}'s {FILE} and deploy {client} first. Nothing was changed.",
                     config.name,
