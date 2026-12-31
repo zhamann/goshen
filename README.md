@@ -97,7 +97,7 @@ This gives the repo a key that can only deploy this app, and writes a GitHub Act
 goshen delete
 ```
 
-This takes the app off the server. If it has databases or storage, Goshen asks whether to keep the data or delete it. If you keep it, `goshen deploy` brings the app back with its data. In a script, use `goshen delete --keep-data`. Deleting data always takes a person's confirmation.
+This takes the app off the server. If it has databases or storage, Goshen asks whether to keep the data or delete it. If you keep it, `goshen deploy` brings the app back with its data. In a script, use `goshen delete --keep-data`. Only a person can delete the data, by typing the app's name in a terminal. A piped answer is refused.
 
 ### With a coding agent
 

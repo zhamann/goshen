@@ -121,6 +121,7 @@ dependencies = [
  "anyhow",
  "clap",
  "regex-lite",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

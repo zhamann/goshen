@@ -20,7 +20,7 @@ Goshen is a command-line tool that deploys web apps to the user's own server. `g
 ## Rules
 
 - A deploy that fails at any point leaves the live version serving.
-- Never delete or replace an app's data without a person confirming it. Never delete a backup.
+- Never delete or replace an app's data without a person confirming it in a terminal. No flag, piped answer or deploy key can stand in for them. Never delete a backup.
 - Treat everything a deploy key sends as hostile. It must never reach a root shell, another app or a delete.
 - Only `init` installs software on a server, and only `connect` gives out access to it. A deploy from someone's computer updates the proxy, and a deploy key can't.
 - A coding agent can do everything a person can. Each question `init` asks has a flag, and a question nobody answers stops the command and says what to do.

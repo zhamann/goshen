@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use clap::Args;
 
 use crate::config::Config;
-use crate::prompt::confirm;
+use crate::prompt::{Audience, confirm};
 use crate::remote::Remote;
 use crate::removal::{Fate, choose};
 use crate::server::{State, script};
@@ -67,7 +67,12 @@ fn ask_fate(config: &Config, state: &State) -> Result<Fate> {
             "Take {name} off {} and delete its variables?",
             config.server
         );
-        confirm(&question, UNATTENDED, "Nothing was changed.")?;
+        confirm(
+            Audience::Person,
+            &question,
+            UNATTENDED,
+            "Nothing was changed.",
+        )?;
         return Ok(Fate::Delete);
     }
     eprintln!(

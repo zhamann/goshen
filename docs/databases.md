@@ -27,7 +27,7 @@ docker start $app
 
 Delete its section from `goshen.toml`, or the `storage` line, and run `goshen deploy`. Goshen asks whether to keep the data or delete it. If you keep it, putting the section back reconnects it.
 
-In a script, use `goshen deploy --keep-data`. Deleting data always takes a person's confirmation.
+In a script, use `goshen deploy --keep-data`. Only a person can delete the data, by typing the app's name in a terminal. A piped answer is refused.
 
 ## Change the version
 

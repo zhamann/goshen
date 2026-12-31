@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
 use crate::env_file;
-use crate::prompt::confirm;
+use crate::prompt::{Audience, confirm};
 use crate::remote::Remote;
 use crate::server::State;
 use crate::source::{SECRETS, Source, check_secrets_are_ignored};
@@ -65,5 +65,5 @@ pub fn confirm_removals(config: &Config, source: &Source, state: &State) -> Resu
     let next = format!(
         "To keep them, move {SECRETS} away and run goshen variables, which gets the ones on the server. To remove them, run goshen deploy in a terminal. Nothing was changed."
     );
-    confirm(&question, &next, &next)
+    confirm(Audience::Person, &question, &next, &next)
 }

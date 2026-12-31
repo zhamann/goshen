@@ -9,7 +9,7 @@ use clap::Args;
 use crate::config::{Config, Domain, FILE, Name, Server};
 use crate::database::{Engine, Engines};
 use crate::known_servers;
-use crate::prompt::{ask, confirm};
+use crate::prompt::{Audience, ask, confirm};
 use crate::proxy;
 use crate::remote::Remote;
 use crate::server::{Setup, script};
@@ -75,6 +75,7 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
             check_fits(&config.server, system, listeners)?;
             if !agreed {
                 confirm(
+                    Audience::Anyone,
                     &format!(
                         "Set up {}? This installs Docker if it's missing and starts a web proxy on ports 80 and 443.",
                         config.server
@@ -123,14 +124,22 @@ impl Answers {
     fn complete(self, folder: &Path) -> Result<String> {
         let is_conversation = self.name.is_none() || self.domain.is_none() || self.server.is_none();
         let suggested = suggested_name(folder);
-        let ask_name = || ask("App name", suggested.as_deref(), "Pass --name.");
-        let ask_domain = || ask("Domain, or none", None, "Pass --domain.");
-        let ask_server = || ask("Server address", None, "Pass --server.");
+        let ask_name = || {
+            ask(
+                Audience::Anyone,
+                "App name",
+                suggested.as_deref(),
+                "Pass --name.",
+            )
+        };
+        let ask_domain = || ask(Audience::Anyone, "Domain, or none", None, "Pass --domain.");
+        let ask_server = || ask(Audience::Anyone, "Server address", None, "Pass --server.");
         let name = self.name.map_or_else(ask_name, Ok)?;
         let Website(domain) = self.domain.map_or_else(ask_domain, Ok)?;
         let server = self.server.map_or_else(ask_server, Ok)?;
         let engines = if is_conversation && self.databases.is_empty() {
             let Engines(engines) = ask(
+                Audience::Anyone,
                 "Databases (postgres, mysql, sqlite, redis)",
                 Some("none"),
                 "Pass --database for each one, with --name, --domain and --server.",
