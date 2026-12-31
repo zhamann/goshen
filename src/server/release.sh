@@ -1,14 +1,16 @@
+lines() { sed '/^$/d' <<< "$1"; }
+
 domain=$2
 port=$3
 migrate=$4
-databases=$5
-removals=$6
+mapfile -t databases < <(lines "$5")
+mapfile -t removals < <(lines "$6")
 redirects=$7
 dockerfile=$8
-build=$9
+mapfile -t build < <(lines "$9")
 storage=${10}
-workers=${11}
-links=${12}
+mapfile -t workers < <(lines "${11}")
+mapfile -t links < <(lines "${12}")
 
 network=goshen-$name
 release=$(date -u +%Y%m%d%H%M%S)
@@ -19,7 +21,7 @@ paused=()
 
 fail() {
   printf '\n%s\n' "$*" >&2
-  if [[ -n $(live_release) ]]; then echo "$name's live version stays as it was." >&2; fi
+  [[ -z $(live_release) ]] || stop "$name's live version stays as it was."
   exit 1
 }
 
@@ -30,7 +32,9 @@ clean_up() {
   if [[ ${#paused[@]} -gt 0 && $previous == "$(live_release)" ]]; then docker start "${paused[@]}" > /dev/null; fi
 }
 
-wants() { grep -q "^$1 " <<< "$databases"; }
+database_names=${databases[*]%% *}
+link_names=${links[*]/ /=}
+wants() { [[ " $database_names " == *" $1 "* ]]; }
 
 take_turn
 trap clean_up EXIT
@@ -42,12 +46,10 @@ for database in $(live_databases); do
   if wants "$database"; then continue; fi
   clients=$(apps_using "$database" | paste -sd' ')
   [[ -z $clients ]] || fail "$name's $database is also used by $clients, so it has to stay."
-  grep -q "^$database " <<< "$removals" ||
+  [[ " ${removals[*]%% *} " == *" $database "* ]] ||
     fail "$name now uses $database, which this deploy would remove. Run goshen deploy again to decide what happens to its data."
 done
-while read -r database app <&3; do
-  [[ -z $database ]] || check_link "$database" "$app"
-done 3<<< "$links"
+for link in "${links[@]}"; do check_link "${link% *}" "${link#* }"; done
 
 for host in $domain $redirects; do
   for other in "$root"/proxy/sites/*.caddy; do
@@ -78,11 +80,7 @@ if [[ -n $dockerfile ]]; then
       fail "$file links to something outside the app."
   done
   step 'Building'
-  build_arguments=()
-  while IFS= read -r setting; do
-    [[ -z $setting ]] || build_arguments+=(--build-arg "$setting")
-  done <<< "$build"
-  docker build --progress plain "${build_arguments[@]}" --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
+  docker build --progress plain "${build[@]/#/--build-arg=}" --tag "$image" --file "$source/$dockerfile" "$source" || fail "The build failed."
 fi
 
 if [[ -n $domain && -z $port ]]; then
@@ -100,9 +98,9 @@ docker network inspect "$network" > /dev/null 2>&1 ||
 [[ $(docker inspect --format '{{json .NetworkSettings.Networks}}' goshen-proxy) == *"\"$network\":"* ]] ||
   docker network connect "$network" goshen-proxy
 
-while read -r database version series <&3; do
+for entry in "${databases[@]}"; do
+  read -r database version series <<< "$entry"
   case $database in
-    '') ;;
     sqlite | storage)
       prepare_folder "$database" "$series"
       if [[ ${#live[@]} -gt 0 && ${#paused[@]} == 0 ]]; then
@@ -112,10 +110,8 @@ while read -r database version series <&3; do
       ;;
     *) start_database "$database" "$version" "$series" ;;
   esac
-done 3<<< "$databases"
-while read -r database app <&3; do
-  [[ -z $database ]] || join_shared "$database" "$app"
-done 3<<< "$links"
+done
+for link in "${links[@]}"; do join_shared "${link% *}" "${link#* }"; done
 
 run_app() (
   docker=$(command -v docker)
@@ -126,18 +122,12 @@ run_app() (
       arguments+=(--env "${variable%%=*}")
     done < "$variables"
   fi
-  while read -r database _ series; do
-    [[ -z $database ]] || connect_database "$database" "$series"
-  done <<< "$databases"
-  while read -r database app; do
-    [[ -z $database ]] || connect_shared "$database" "$app"
-  done <<< "$links"
+  for entry in "${databases[@]}"; do connect_database "${entry%% *}" "${entry##* }"; done
+  for link in "${links[@]}"; do connect_shared "${link% *}" "${link#* }"; done
   [[ -z $port ]] || arguments+=(--env "PORT=$port")
   "$docker" run --network "$network" --security-opt no-new-privileges "${arguments[@]}" "$@"
 )
 
-database_names=$(cut -d' ' -f1 <<< "$databases" | paste -sd' ')
-link_names=$(tr ' ' '=' <<< "$links" | paste -sd' ')
 start() {
   local container=$1 role=$2
   shift 2
@@ -178,18 +168,19 @@ start_website() {
 }
 
 start_workers() {
-  local worker command
-  while read -r worker command <&3; do
+  local entry worker
+  for entry in "${workers[@]}"; do
+    worker=${entry%% *}
     start "$container-$worker" worker --no-healthcheck --env TINI_KILL_PROCESS_GROUP=1 \
-      --entrypoint sh "$image" -c "trap : TERM; $command" ||
+      --entrypoint sh "$image" -c "trap : TERM; ${entry#* }" ||
       fail "The $worker worker couldn't start."
-  done 3<<< "$workers"
+  done
   sleep 5
-  while read -r worker _ <&3; do
+  for worker in "${workers[@]%% *}"; do
     if has_stopped "$container-$worker"; then
       fail_with_output "$container-$worker" "The $worker worker stopped right after it started."
     fi
-  done 3<<< "$workers"
+  done
 }
 
 if [[ -n $migrate ]]; then
@@ -199,7 +190,7 @@ fi
 
 step 'Starting'
 if [[ -n $domain ]]; then start_website; fi
-if [[ -n $workers ]]; then start_workers; fi
+if [[ ${#workers[@]} -gt 0 ]]; then start_workers; fi
 
 step 'Going live'
 [[ ! -f $site ]] || cp "$site" "$work/previous"
@@ -223,12 +214,10 @@ if [[ $variables != "$kept_variables" ]]; then
 fi
 remove_leftovers
 for database in $(containers database); do
-  wants "$(label "$database" engine)" || {
-    docker stop "$database" > /dev/null
-    docker rm "$database" > /dev/null
-  }
+  wants "$(label "$database" engine)" || remove_containers "$database"
 done
-while read -r database series fate <&3; do
+for removal in "${removals[@]}"; do
+  read -r database series fate <<< "$removal"
   if [[ $fate == delete ]]; then delete_data "$database" "$series"; fi
-done 3<<< "$removals"
+done
 docker builder prune --force --filter until=168h > /dev/null

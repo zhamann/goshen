@@ -2,10 +2,7 @@ backups=$root/apps/$name/backups
 work=$backups/work
 tools=goshen-backups:1
 
-fail() {
-  printf '\n%s\n' "$*" >&2
-  exit 1
-}
+fail() { stop $'\n'"$*"; }
 
 load_settings() {
   [[ -s $backups/settings && -s $backups/key ]] ||

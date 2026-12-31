@@ -7,14 +7,17 @@ site=$root/proxy/sites/$name.caddy
 
 step() { printf '==> %s\n' "$*"; }
 
+stop() {
+  echo "$*" >&2
+  exit 1
+}
+
 take_turn() {
   exec 9> "$root/deploy.lock"
   flock --nonblock 9 || {
     step 'Waiting for another deploy or backup to finish'
-    flock --timeout 900 9 || {
-      echo 'Another deploy or backup is still running on this server. Try again when it finishes.' >&2
-      exit 1
-    }
+    flock --timeout 900 9 ||
+      stop 'Another deploy or backup is still running on this server. Try again when it finishes.'
   }
 }
 
@@ -27,6 +30,11 @@ is_part_of() { [[ -n $2 && ($1 == "goshen-$name-$2" || $1 == "goshen-$name-$2-"*
 label() { docker container inspect --format "{{index .Config.Labels \"goshen.$2\"}}" "$1"; }
 
 containers() { docker ps --all --filter "label=goshen.app=$name" --filter "label=goshen.role=$1" --format '{{.Names}}'; }
+
+remove_containers() {
+  docker stop "$@" > /dev/null
+  docker rm "$@" > /dev/null
+}
 
 released_containers() {
   containers web

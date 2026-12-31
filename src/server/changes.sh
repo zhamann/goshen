@@ -4,10 +4,7 @@ remove_leftovers() {
   while read -r candidate; do
     is_part_of "$candidate" "$live" || leftovers+=("$candidate")
   done < <(released_containers)
-  if [[ ${#leftovers[@]} -gt 0 ]]; then
-    docker stop "${leftovers[@]}" > /dev/null
-    docker rm "${leftovers[@]}" > /dev/null
-  fi
+  if [[ ${#leftovers[@]} -gt 0 ]]; then remove_containers "${leftovers[@]}"; fi
   while read -r tag; do
     [[ $tag != "$live" ]] || continue
     docker image rm "goshen/$name:$tag" > /dev/null

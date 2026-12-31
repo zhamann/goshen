@@ -2,11 +2,6 @@ fate=$2
 network=goshen-$name
 kept=$root/apps/$name
 
-stop() {
-  echo "$*" >&2
-  exit 1
-}
-
 take_turn
 
 for database in $(containers database); do
@@ -26,8 +21,7 @@ fi
 remove_leftovers
 leave_unlinked
 for database in $(containers database); do
-  docker stop "$database" > /dev/null
-  docker rm "$database" > /dev/null
+  remove_containers "$database"
 done
 if docker network inspect "$network" > /dev/null 2>&1; then
   docker network disconnect "$network" goshen-proxy > /dev/null 2>&1 || true
