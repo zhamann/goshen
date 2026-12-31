@@ -1,10 +1,10 @@
 use std::fs;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::Server;
+use crate::files::read_if_present;
 use crate::remote::Remote;
 
 pub const FILE: &str = "~/.config/goshen/servers";
@@ -45,12 +45,9 @@ fn add(server: &Server) -> Result<()> {
 }
 
 fn read() -> Result<Vec<Server>> {
-    let text = match fs::read_to_string(path()?) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).context(format!("Can't read {FILE}")),
-    };
-    text.lines()
+    read_if_present(&path()?, FILE)?
+        .unwrap_or_default()
+        .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(|line| {

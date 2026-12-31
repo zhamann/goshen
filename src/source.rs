@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
-use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,7 +9,7 @@ use tar::{Builder, Header};
 
 use crate::backup;
 use crate::config::{Config, Image};
-use crate::env_file;
+use crate::env_file::{self, Variables};
 
 pub const SECRETS: &str = ".env.production";
 
@@ -26,7 +25,7 @@ enum Content {
 
 pub struct Source {
     content: Content,
-    variables: Option<Vec<(String, String)>>,
+    variables: Option<Variables>,
 }
 
 impl Source {
@@ -43,7 +42,7 @@ impl Source {
         };
         Ok(Self {
             content,
-            variables: read_variables(folder)?,
+            variables: env_file::read(folder, SECRETS)?,
         })
     }
 
@@ -163,16 +162,6 @@ fn append_text(archive: &mut Builder<impl Write>, name: &str, text: &str) -> Res
     header.set_mode(0o600);
     archive.append_data(&mut header, name, text.as_bytes())?;
     Ok(())
-}
-
-fn read_variables(folder: &Path) -> Result<Option<Vec<(String, String)>>> {
-    match fs::read_to_string(folder.join(SECRETS)) {
-        Ok(text) => env_file::parse(&text)
-            .map(Some)
-            .with_context(|| format!("{SECRETS} has a mistake")),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context(format!("Can't read {SECRETS}")),
-    }
 }
 
 fn files_git_would_commit(folder: &Path) -> Result<Option<Vec<PathBuf>>> {

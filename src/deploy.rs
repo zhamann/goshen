@@ -13,17 +13,12 @@ use crate::process::feed;
 use crate::prompt::confirm;
 use crate::proxy;
 use crate::remote::{Remote, addresses_of};
-use crate::removal::{self, Removal};
-use crate::server::{LiveApp, State};
+use crate::removal::{self, Fate, Removal};
+use crate::server::{LiveApp, State, script};
 use crate::source::{SECRETS, Source};
 use crate::variables;
 
-pub const RELEASE: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/databases.sh"),
-    include_str!("server/changes.sh"),
-    include_str!("server/release.sh")
-);
+pub const RELEASE: &str = script!("common", "databases", "changes", "release");
 
 #[derive(Args)]
 pub struct Options {
@@ -101,7 +96,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         (Access::Owner(_), None) => {}
     }
     variables::confirm_removals(&config, &source, &state)?;
-    let removals = removal::decide(&config, &state, options.keep_data)?;
+    let removals = removal::decide(&config, &state, options.keep_data.then_some(Fate::Keep))?;
 
     let settings = settings(&config, &source, &databases, &removals)?;
     access.release(
@@ -185,16 +180,14 @@ fn confirm_move(config: &Config, live: &LiveApp) -> Result<()> {
         || "take its website down".to_owned(),
         |domain| format!("move it to {domain}"),
     );
-    if !confirm(
+    confirm(
         &format!(
             "{} is already on this server {place}. Replace it and {change}?",
             config.name
         ),
         "Run goshen deploy in a terminal to decide.",
-    )? {
-        bail!("Nothing was changed. If this is a different app, give it another name.");
-    }
-    Ok(())
+        "Nothing was changed. If this is a different app, give it another name.",
+    )
 }
 
 fn check_variables(source: &Source, databases: &[DatabaseId]) -> Result<()> {

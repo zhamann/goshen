@@ -7,13 +7,9 @@ use crate::config::Config;
 use crate::prompt::confirm;
 use crate::remote::Remote;
 use crate::removal::{Fate, choose};
-use crate::server::State;
+use crate::server::{State, script};
 
-const DELETE: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/changes.sh"),
-    include_str!("server/delete.sh")
-);
+const DELETE: &str = script!("common", "changes", "delete");
 
 #[derive(Args)]
 pub struct Options {
@@ -38,11 +34,8 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
             "{client} uses {name}'s {database}. Remove it from {client}'s goshen.toml and deploy {client} first. Nothing was changed."
         );
     }
-    let fate = if options.keep_data {
-        Fate::Keep
-    } else {
-        ask_fate(&config, &state)?
-    };
+    let chosen = options.keep_data.then_some(Fate::Keep);
+    let fate = chosen.map_or_else(|| ask_fate(&config, &state), Ok)?;
     remote.run(
         DELETE,
         &[name.as_str(), fate.key()],
@@ -74,9 +67,7 @@ fn ask_fate(config: &Config, state: &State) -> Result<Fate> {
             "Take {name} off {} and delete its variables?",
             config.server
         );
-        if !confirm(&question, UNATTENDED)? {
-            bail!("Nothing was changed.");
-        }
+        confirm(&question, UNATTENDED, "Nothing was changed.")?;
         return Ok(Fate::Delete);
     }
     eprintln!(

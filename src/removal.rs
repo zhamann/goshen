@@ -26,26 +26,26 @@ pub struct Removal<'a> {
     pub fate: Fate,
 }
 
-enum Choice {
-    Keep,
-    Delete,
-    Cancel,
-}
+struct Choice(Option<Fate>);
 
 impl FromStr for Choice {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
         match text {
-            "keep" => Ok(Self::Keep),
-            "delete" => Ok(Self::Delete),
-            "cancel" => Ok(Self::Cancel),
+            "keep" => Ok(Self(Some(Fate::Keep))),
+            "delete" => Ok(Self(Some(Fate::Delete))),
+            "cancel" => Ok(Self(None)),
             _ => Err("Type keep, delete or cancel.".to_owned()),
         }
     }
 }
 
-pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<Vec<Removal<'a>>> {
+pub fn decide<'a>(
+    config: &Config,
+    state: &'a State,
+    chosen: Option<Fate>,
+) -> Result<Vec<Removal<'a>>> {
     let wanted = config.databases();
     state
         .volumes
@@ -65,11 +65,7 @@ pub fn decide<'a>(config: &Config, state: &'a State, keep_data: bool) -> Result<
                     volume.id
                 );
             }
-            let fate = if keep_data {
-                Fate::Keep
-            } else {
-                ask_about(config, state, volume)?
-            };
+            let fate = chosen.map_or_else(|| ask_about(config, state, volume), Ok)?;
             Ok(Removal { volume, fate })
         })
         .collect()
@@ -91,14 +87,13 @@ fn ask_about(config: &Config, state: &State, volume: &Volume) -> Result<Fate> {
 }
 
 pub fn choose(name: &Name, data: &str, unattended: &str) -> Result<Fate> {
-    match ask("Choice", Some("cancel"), unattended)? {
-        Choice::Keep => Ok(Fate::Keep),
-        Choice::Cancel => bail!("Nothing was changed."),
-        Choice::Delete => {
-            confirm_by_name(name, &format!("delete its {data} for good"), unattended)?;
-            Ok(Fate::Delete)
-        }
+    let Choice(Some(fate)) = ask("Choice", Some("cancel"), unattended)? else {
+        bail!("Nothing was changed.");
+    };
+    if let Fate::Delete = fate {
+        confirm_by_name(name, &format!("delete its {data} for good"), unattended)?;
     }
+    Ok(fate)
 }
 
 pub fn confirm_by_name(name: &Name, change: &str, unattended: &str) -> Result<()> {

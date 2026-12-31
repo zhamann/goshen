@@ -6,6 +6,7 @@ mod delete;
 mod deploy;
 mod deploy_key;
 mod env_file;
+mod files;
 mod init;
 mod known_servers;
 mod logs;

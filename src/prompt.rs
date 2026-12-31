@@ -23,9 +23,12 @@ where
     }
 }
 
-pub fn confirm(question: &str, unattended: &str) -> Result<bool> {
+pub fn confirm(question: &str, unattended: &str, refused: &str) -> Result<()> {
     let answer = read_answer(&format!("{question} [y/N] "), unattended)?;
-    Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
+    match answer.to_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => bail!("{refused}"),
+    }
 }
 
 fn read_answer(prompt: &str, unattended: &str) -> Result<String> {

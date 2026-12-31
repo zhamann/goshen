@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
@@ -13,6 +11,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::database::{Database, DatabaseId, Engine, Link};
+use crate::files::read_if_present;
 
 pub const FILE: &str = "goshen.toml";
 
@@ -186,12 +185,9 @@ impl Config {
     }
 
     pub fn find(folder: &Path) -> Result<Option<Self>> {
-        let text = match fs::read_to_string(folder.join(FILE)) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).context(format!("Can't read {FILE}")),
-        };
-        Self::parse(&text).map(Some)
+        read_if_present(&folder.join(FILE), FILE)?
+            .map(|text| Self::parse(&text))
+            .transpose()
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -492,6 +488,8 @@ fn is_bucket(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use schemars::generate::SchemaSettings;
     use schemars::transform::RecursiveTransform;
     use schemars::{JsonSchema, Schema, SchemaGenerator};

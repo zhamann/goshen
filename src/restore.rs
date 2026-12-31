@@ -10,13 +10,9 @@ use crate::config::Config;
 use crate::prompt::ask;
 use crate::remote::Remote;
 use crate::removal::confirm_by_name;
-use crate::server::State;
+use crate::server::{State, script};
 
-const RESTORE: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/archive.sh"),
-    include_str!("server/restore.sh")
-);
+const RESTORE: &str = script!("common", "archive", "restore");
 
 #[derive(Args)]
 pub struct Options {
@@ -98,38 +94,40 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
         .map(str::parse)
         .collect::<Result<Vec<Copy>>>()?;
     let copy = choose(&copies, options.backup.as_ref())?;
-    if copy.is_encrypted && options.identity.is_none() {
-        bail!(
+    let identity = match (copy.is_encrypted, &options.identity) {
+        (true, None) => bail!(
             "This backup is encrypted. Pass --identity with the file that has your age private key. Nothing was changed."
-        );
-    }
-    if !options.test {
+        ),
+        (true, identity) => identity.as_deref(),
+        (false, _) => None,
+    };
+    let moment = &copy.moment;
+    let (action, failure, success) = if options.test {
+        (
+            "test",
+            "The backup didn't pass. The app and its data weren't touched.",
+            format!("The backup from {moment} works."),
+        )
+    } else {
         confirm(&config, &state, copy)?;
-    }
+        (
+            "restore",
+            "The data wasn't restored.",
+            format!(
+                "{name} has its data from {moment} back. If the app has changed since then, run goshen deploy to migrate the data."
+            ),
+        )
+    };
 
     let file = copy.file();
-    let action = if options.test { "test" } else { "restore" };
     let restore = [name.as_str(), action, &file];
-    let failure = if options.test {
-        "The backup didn't pass. The app and its data weren't touched."
+    if let Some(identity) = identity {
+        let fetch = remote.ssh(RESTORE, &[name.as_str(), "fetch", &file]);
+        decrypt(fetch, identity, remote.ssh(RESTORE, &restore), failure)?;
     } else {
-        "The data wasn't restored."
-    };
-    match &options.identity {
-        Some(identity) if copy.is_encrypted => {
-            let fetch = remote.ssh(RESTORE, &[name.as_str(), "fetch", &file]);
-            decrypt(fetch, identity, remote.ssh(RESTORE, &restore), failure)?;
-        }
-        _ => remote.run(RESTORE, &restore, "", failure)?,
+        remote.run(RESTORE, &restore, "", failure)?;
     }
-    if options.test {
-        println!("\nThe backup from {} works.", copy.moment);
-    } else {
-        println!(
-            "\n{name} has its data from {} back. If the app has changed since then, run goshen deploy to migrate the data.",
-            copy.moment
-        );
-    }
+    println!("\n{success}");
     Ok(())
 }
 
@@ -163,25 +161,23 @@ fn choose<'a>(copies: &'a [Copy], wanted: Option<&Choice>) -> Result<&'a Copy> {
     let latest = copies
         .last()
         .context("There are no backups in the bucket yet. Run goshen backup to make one.")?;
-    let asked;
     let wanted = if let Some(wanted) = wanted {
-        wanted
+        wanted.clone()
     } else {
         for copy in copies {
             eprintln!("  {}  {}", copy.moment.as_str(), copy.size);
         }
-        asked = ask(
+        ask(
             "Backup to use",
             None,
             "Pass a backup's name, or latest. Nothing was changed.",
-        )?;
-        &asked
+        )?
     };
     match wanted {
         Choice::Latest => Ok(latest),
         Choice::At(moment) => copies
             .iter()
-            .find(|copy| copy.moment == *moment)
+            .find(|copy| copy.moment == moment)
             .with_context(|| {
                 format!(
                     "There's no backup called {}. Run goshen restore to see them all.",

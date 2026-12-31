@@ -1,6 +1,4 @@
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -10,22 +8,14 @@ use serde::Deserialize;
 use crate::config::{Backups, Config, FILE, Recipient};
 use crate::env_file;
 use crate::remote::Remote;
-use crate::server::State;
+use crate::server::{State, script};
 use crate::source::check_secrets_are_ignored;
 
 pub const SECRETS: &str = ".env.backups";
 
-const BACKUP: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/archive.sh"),
-    include_str!("server/backup.sh")
-);
+const BACKUP: &str = script!("common", "archive", "backup");
 
-const SCHEDULE: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/archive.sh"),
-    include_str!("server/schedule.sh")
-);
+const SCHEDULE: &str = script!("common", "archive", "schedule");
 
 const KEY_NAMES: [&str; 2] = ["ACCESS_KEY_ID", "SECRET_ACCESS_KEY"];
 
@@ -162,12 +152,9 @@ pub fn apply(
 }
 
 fn read_key(folder: &Path) -> Result<Option<String>> {
-    let text = match fs::read_to_string(folder.join(SECRETS)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context(format!("Can't read {SECRETS}")),
+    let Some(variables) = env_file::read(folder, SECRETS)? else {
+        return Ok(None);
     };
-    let variables = env_file::parse(&text).with_context(|| format!("{SECRETS} has a mistake"))?;
     if let Some((unknown, _)) = variables
         .iter()
         .find(|(name, _)| !KEY_NAMES.contains(&name.as_str()))
@@ -234,8 +221,9 @@ impl TryFrom<String> for Moment {
 
 impl fmt::Display for Moment {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (day, time) = self.0.split_at(10);
-        write!(formatter, "{day} at {} UTC", time[1..6].replace('-', ":"))
+        let (minute, _) = self.0.split_at("0000-00-00T00-00".len());
+        let (day, time) = minute.split_once('T').ok_or(fmt::Error)?;
+        write!(formatter, "{day} at {} UTC", time.replace('-', ":"))
     }
 }
 

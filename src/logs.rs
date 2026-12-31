@@ -6,11 +6,9 @@ use clap::Args;
 use crate::config::{Config, FILE, Name, Part, Server};
 use crate::known_servers;
 use crate::remote::Remote;
+use crate::server::script;
 
-const LOGS: &str = concat!(
-    include_str!("server/common.sh"),
-    include_str!("server/logs.sh")
-);
+const LOGS: &str = script!("common", "logs");
 
 #[derive(Args)]
 pub struct Options {
