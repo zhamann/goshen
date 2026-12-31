@@ -14,10 +14,7 @@ start_database() {
 
   step "Starting $database $version"
   docker pull --quiet "$image" > /dev/null || fail "Couldn't get $image. Check that this version exists."
-  if docker container inspect "$container" > /dev/null 2>&1; then
-    docker stop "$container" > /dev/null
-    docker rm "$container" > /dev/null
-  fi
+  if docker container inspect "$container" > /dev/null 2>&1; then remove_containers "$container"; fi
   create_password "$database" "$series"
   create_volume "$database" "$series"
   run_database "$database" "$series" "$image" \

@@ -1,10 +1,7 @@
 image=$2
 next=goshen-proxy-next
 
-fail() {
-  printf '\n%s\n' "$*" >&2
-  exit 1
-}
+fail() { stop $'\n'"$*"; }
 
 put_back() {
   docker rm --force "$next" > /dev/null 2>&1 || true

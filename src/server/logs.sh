@@ -1,11 +1,6 @@
 wanted=$2
 follow=$3
 
-stop() {
-  echo "$*" >&2
-  exit 1
-}
-
 command -v docker > /dev/null || stop "This server isn't set up yet. Run goshen init first."
 
 declare -A parts=()
