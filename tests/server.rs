@@ -921,9 +921,9 @@ fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
     );
     assert_eq!(server.visit("counter.goshen.internal"), "1");
     server.redirect_from("www.counter.goshen.internal", "/");
-    let certificates =
+    let domains_with_https =
         || server.shell("docker exec goshen-proxy ls /data/caddy/certificates/local");
-    assert_eq!(certificates().lines().count(), 3);
+    assert_eq!(domains_with_https().lines().count(), 3);
 
     let kept = delete("keep\n");
     assert_succeeded(&kept);
@@ -936,7 +936,7 @@ fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
         assert!(everything(&kept).contains(part), "{part}");
     }
     assert!(!everything(&kept).contains("backups"));
-    assert_eq!(certificates(), "two.goshen.internal");
+    assert_eq!(domains_with_https(), "two.goshen.internal");
     assert_eq!(server.shell("docker image ls --quiet postgres"), "");
     assert_refused(
         &server.goshen_with(&["deploy"], &app, "", &[("GOSHEN_DEPLOY_KEY", &secret)]),
