@@ -99,6 +99,13 @@ goshen delete
 
 This takes the app off the server. If it has databases or storage, Goshen asks whether to keep the data or delete it. If you keep it, `goshen deploy` brings the app back with its data. In a script, use `goshen delete --keep-data`. Only a person can delete the data, by typing the app's name in a terminal. A piped answer is refused.
 
+Goshen removes the app's containers and network, the images no other app uses, its HTTPS certificates, its deploy key and its nightly backup. Some things are outside the server, so it ends with a list of what's left for you to remove:
+
+- The DNS records for its domains
+- Any login rules or other settings in front of the site, such as in Cloudflare
+- The copies in its folder of the backup bucket. Goshen never deletes a copy, and the bucket's lock and lifecycle rules may cover that folder too
+- Its workflow in `.github/workflows`, and the repo's secret on GitHub that starts with `GOSHEN_DEPLOY_KEY`
+
 ### With a coding agent
 
 Every question `init` asks has a flag, so an agent can run it too. `--yes` lets it set up the server without asking you.
