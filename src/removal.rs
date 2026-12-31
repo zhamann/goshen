@@ -3,7 +3,7 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 
 use crate::config::{Config, FILE, Name};
-use crate::prompt::ask;
+use crate::prompt::{Audience, ask};
 use crate::server::{State, Volume};
 
 #[derive(Clone, Copy)]
@@ -87,7 +87,7 @@ fn ask_about(config: &Config, state: &State, volume: &Volume) -> Result<Fate> {
 }
 
 pub fn choose(name: &Name, data: &str, unattended: &str) -> Result<Fate> {
-    let Choice(Some(fate)) = ask("Choice", Some("cancel"), unattended)? else {
+    let Choice(Some(fate)) = ask(Audience::Person, "Choice", Some("cancel"), unattended)? else {
         bail!("Nothing was changed.");
     };
     if let Fate::Delete = fate {
@@ -97,7 +97,12 @@ pub fn choose(name: &Name, data: &str, unattended: &str) -> Result<Fate> {
 }
 
 pub fn confirm_by_name(name: &Name, change: &str, unattended: &str) -> Result<()> {
-    let typed: String = ask(&format!("Type {name} to {change}"), None, unattended)?;
+    let typed: String = ask(
+        Audience::Person,
+        &format!("Type {name} to {change}"),
+        None,
+        unattended,
+    )?;
     if typed != name.as_str() {
         bail!("That isn't {name}, so nothing was changed.");
     }

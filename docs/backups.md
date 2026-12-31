@@ -57,7 +57,7 @@ Goshen never deletes a copy. Set a lifecycle rule on the bucket that deletes fil
 goshen restore
 ```
 
-This lists the backups and asks which one to use. It checks that the backup loads, then takes the app offline, replaces its data and starts it again. If the backup doesn't load, nothing changes. Replacing data always takes a person's confirmation.
+This lists the backups and asks which one to use. It checks that the backup loads, then takes the app offline, replaces its data and starts it again. If the backup doesn't load, nothing changes. Only a person can confirm that, by typing the app's name in a terminal. A piped answer is refused.
 
 To check that a backup works without touching the app or its data, use `--test`. A script can run this one:
 

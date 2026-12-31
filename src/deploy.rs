@@ -10,7 +10,7 @@ use crate::database::{Database, DatabaseId, Link};
 use crate::deploy_key::{self, DeployKey, OpenKey};
 use crate::known_servers;
 use crate::process::feed;
-use crate::prompt::confirm;
+use crate::prompt::{Audience, confirm};
 use crate::proxy;
 use crate::remote::{Remote, addresses_of};
 use crate::removal::{self, Fate, Removal};
@@ -181,6 +181,7 @@ fn confirm_move(config: &Config, live: &LiveApp) -> Result<()> {
         |domain| format!("move it to {domain}"),
     );
     confirm(
+        Audience::Anyone,
         &format!(
             "{} is already on this server {place}. Replace it and {change}?",
             config.name

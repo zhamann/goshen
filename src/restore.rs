@@ -7,7 +7,7 @@ use clap::Args;
 
 use crate::backup::Moment;
 use crate::config::Config;
-use crate::prompt::ask;
+use crate::prompt::{Audience, ask};
 use crate::remote::Remote;
 use crate::removal::confirm_by_name;
 use crate::server::{State, script};
@@ -168,6 +168,7 @@ fn choose<'a>(copies: &'a [Copy], wanted: Option<&Choice>) -> Result<&'a Copy> {
             eprintln!("  {}  {}", copy.moment.as_str(), copy.size);
         }
         ask(
+            Audience::Anyone,
             "Backup to use",
             None,
             "Pass a backup's name, or latest. Nothing was changed.",
@@ -201,6 +202,6 @@ fn confirm(config: &Config, state: &State, copy: &Copy) -> Result<()> {
     confirm_by_name(
         name,
         "replace its data",
-        "Replacing data takes a person. Run goshen restore in a terminal, or pass --test to only check the backup. Nothing was changed.",
+        "Run goshen restore in a terminal, or pass --test to only check the backup. Nothing was changed.",
     )
 }

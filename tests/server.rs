@@ -1,9 +1,10 @@
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use tempfile::TempDir;
 
 const SITE: &str = "FROM busybox:1.38.0-musl
@@ -103,18 +104,28 @@ impl Server {
         child.wait_with_output().unwrap()
     }
 
+    fn goshen_in_a_terminal(&self, arguments: &[&str], app: &App, typed: &str) -> Output {
+        const END_OF_INPUT: &str = "\u{4}";
+        let mut keyboard = File::from(openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap());
+        grantpt(&keyboard).unwrap();
+        unlockpt(&keyboard).unwrap();
+        let name = ptsname(&keyboard, Vec::new()).unwrap();
+        let terminal = File::options()
+            .read(true)
+            .write(true)
+            .open(name.to_str().unwrap())
+            .unwrap();
+        keyboard
+            .write_all(format!("{typed}{END_OF_INPUT}").as_bytes())
+            .unwrap();
+        self.command(arguments, app)
+            .stdin(terminal)
+            .output()
+            .unwrap()
+    }
+
     fn start_goshen(&self, arguments: &[&str], app: &App, variables: &[(&str, &str)]) -> Child {
-        let path = std::env::var("PATH").unwrap();
-        Command::new(env!("CARGO_BIN_EXE_goshen"))
-            .args(arguments)
-            .current_dir(&app.folder)
-            .env(
-                "PATH",
-                format!("{}:{path}", self.files.path().join("bin").display()),
-            )
-            .env("HOME", self.files.path())
-            .env("GOSHEN_TEST_SSH_CONFIG", self.files.path().join("config"))
-            .env("GOSHEN_TEST_SECRET", self.files.path().join("secret"))
+        self.command(arguments, app)
             .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -123,12 +134,32 @@ impl Server {
             .unwrap()
     }
 
+    fn command(&self, arguments: &[&str], app: &App) -> Command {
+        let path = std::env::var("PATH").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_goshen"));
+        command
+            .args(arguments)
+            .current_dir(&app.folder)
+            .env(
+                "PATH",
+                format!("{}:{path}", self.files.path().join("bin").display()),
+            )
+            .env("HOME", self.files.path())
+            .env("GOSHEN_TEST_SSH_CONFIG", self.files.path().join("config"))
+            .env("GOSHEN_TEST_SECRET", self.files.path().join("secret"));
+        command
+    }
+
     fn init(&self, app: &App, answers: &str) -> Output {
         self.goshen(&["init"], app, answers)
     }
 
     fn deploy(&self, app: &App, answers: &str) -> Output {
         self.goshen(&["deploy"], app, answers)
+    }
+
+    fn deploy_in_a_terminal(&self, app: &App, typed: &str) -> Output {
+        self.goshen_in_a_terminal(&["deploy"], app, typed)
     }
 
     fn deploy_from_github(&self, app: &App) -> Output {
@@ -389,14 +420,19 @@ fn a_blank_server_runs_apps_and_keeps_them_up() {
         format!("two|{SECRET}")
     );
     shop.write(".env.production", "OTHER=new\n");
-    assert_refused(&server.deploy(&shop, ""), "doesn't have SECRET");
-    assert_refused(&server.deploy(&shop, "n\n"), "Nothing was changed");
+    for piped in ["", "y\n"] {
+        assert_refused(&server.deploy(&shop, piped), "doesn't have SECRET");
+    }
+    assert_refused(
+        &server.deploy_in_a_terminal(&shop, "n\n"),
+        "Nothing was changed",
+    );
     assert_eq!(
         server.visit("shop.goshen.internal"),
         format!("two|{SECRET}")
     );
     shop.write(".env.production", "");
-    assert_succeeded(&server.deploy(&shop, "y\n"));
+    assert_succeeded(&server.deploy_in_a_terminal(&shop, "y\n"));
     assert_eq!(server.visit("shop.goshen.internal"), "two|");
     assert_eq!(server.visit("blog.goshen.internal"), "one|");
 
@@ -845,7 +881,7 @@ fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
     let app = App::counter(POSTGRES_19);
     app.write(".env.production", "SECRET=kept\n");
     let neighbor = App::new("counter-two", "two.goshen.internal");
-    let delete = |answers: &str| server.goshen(&["delete"], &app, answers);
+    let delete = |typed: &str| server.goshen_in_a_terminal(&["delete"], &app, typed);
     let left = |command: &str| server.shell(&format!("{command} | grep counter || true"));
     assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
     assert_refused(&delete(""), "nothing to delete");
@@ -862,6 +898,10 @@ fn a_deleted_app_leaves_nothing_but_the_data_someone_keeps() {
     ] {
         assert_refused(&delete(answers), reason);
     }
+    assert_refused(
+        &server.goshen(&["delete"], &app, "delete\ncounter\n"),
+        "takes a person's answer in a terminal",
+    );
     assert_eq!(server.visit("counter.goshen.internal"), "1");
 
     let kept = delete("keep\n");
@@ -951,8 +991,13 @@ fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
     assert_eq!(counts(), "2|2");
 
     app.set_databases(REDIS);
-    assert_refused(&server.deploy(&app, ""), "Pass --keep-data");
-    assert_refused(&server.deploy(&app, "cancel\n"), "Nothing was changed");
+    for piped in ["", "delete\ncounter\n"] {
+        assert_refused(&server.deploy(&app, piped), "Pass --keep-data");
+    }
+    assert_refused(
+        &server.deploy_in_a_terminal(&app, "cancel\n"),
+        "Nothing was changed",
+    );
     assert_eq!(counts(), "2|2");
     let kept = server.goshen(&["deploy", "--keep-data"], &app, "");
     assert_succeeded(&kept);
@@ -964,7 +1009,7 @@ fn postgres_and_redis_keep_their_data_until_someone_deletes_it() {
     assert_eq!(counts(), "3|4");
 
     app.set_databases(REDIS);
-    let delete = |typed: &str| server.deploy(&app, &format!("delete\n{typed}\n"));
+    let delete = |typed: &str| server.deploy_in_a_terminal(&app, &format!("delete\n{typed}\n"));
     assert_refused(&delete("conter"), "nothing was changed");
     assert_eq!(counts(), "3|4");
     assert_succeeded(&delete("counter"));
@@ -1019,7 +1064,7 @@ fn mysql_and_sqlite_keep_their_data_and_can_replace_each_other() {
     );
 
     app.set_databases("[sqlite]\n");
-    assert_succeeded(&server.deploy(&app, "delete\ncounter\n"));
+    assert_succeeded(&server.deploy_in_a_terminal(&app, "delete\ncounter\n"));
     assert_eq!(counts(), "1");
     assert_eq!(
         server.shell("docker volume ls --quiet --filter label=goshen.app=counter"),
@@ -1154,10 +1199,10 @@ fn apps_share_a_database_and_nothing_else() {
 
     let refused = server.goshen(&["delete", "--keep-data"], &analytics, "");
     assert_refused(&refused, "uses analytics's Postgres");
-    assert_succeeded(&server.goshen(&["delete"], &blog, "y\n"));
+    assert_succeeded(&server.goshen_in_a_terminal(&["delete"], &blog, "y\n"));
     assert_succeeded(&server.goshen(&["delete", "--keep-data"], &admin, ""));
     assert_eq!(networks(), "goshen-analytics");
-    assert_succeeded(&server.goshen(&["delete"], &analytics, "delete\nanalytics\n"));
+    assert_succeeded(&server.goshen_in_a_terminal(&["delete"], &analytics, "delete\nanalytics\n"));
     assert_eq!(
         server.shell("docker volume ls --quiet --filter label=goshen.app"),
         "goshen-admin-redis.cache-8"
@@ -1296,7 +1341,7 @@ fn only_a_person_can_replace_data_and_only_with_a_copy_that_loads() {
     let app = App::counter(POSTGRES_19);
     let counts = || server.visit("counter.goshen.internal");
     let restore = |arguments: &[&str], answers: &str| {
-        server.goshen(&[&["restore"], arguments].concat(), &app, answers)
+        server.goshen_in_a_terminal(&[&["restore"], arguments].concat(), &app, answers)
     };
     assert_succeeded(&server.goshen(&["init", "--yes"], &app, ""));
     app.set_databases(&format!("{POSTGRES_19}{}", bucket.settings()));
@@ -1317,7 +1362,6 @@ fn only_a_person_can_replace_data_and_only_with_a_copy_that_loads() {
     for (arguments, answers, reason) in [
         (&["2020-01-03T00-00-00Z"][..], "", "no backup called"),
         (&[], "", "Pass a backup's name"),
-        (&["latest"], "", "takes a person"),
         (&["latest"], "conter\n", "nothing was changed"),
         (&["2020-01-01T00-00-00Z"], "counter\n", "isn't a whole copy"),
         (
@@ -1327,6 +1371,12 @@ fn only_a_person_can_replace_data_and_only_with_a_copy_that_loads() {
         ),
     ] {
         assert_refused(&restore(arguments, answers), reason);
+    }
+    for piped in ["", "counter\n"] {
+        assert_refused(
+            &server.goshen(&["restore", "latest"], &app, piped),
+            "takes a person",
+        );
     }
     assert_eq!(counts(), "2");
     let databases = || {
@@ -1404,7 +1454,7 @@ fn files_and_mysql_come_back_exactly_as_they_were() {
     assert_succeeded(&tested);
     assert!(everything(&tested).contains("mysql loads. Tables: 1"));
     assert_eq!(run("cat /files/new"), "new");
-    assert_succeeded(&server.goshen(&["restore", "latest"], &app, "counter\n"));
+    assert_succeeded(&server.goshen_in_a_terminal(&["restore", "latest"], &app, "counter\n"));
     assert_eq!(counts(), "2");
     assert_eq!(files(), before);
 
@@ -1422,11 +1472,11 @@ fn files_and_mysql_come_back_exactly_as_they_were() {
     assert_succeeded(&server.deploy(&app, ""));
     run("rm /data/note");
     assert_eq!(counts(), "2");
-    assert_succeeded(&server.goshen(&["restore", "latest"], &app, "counter\n"));
+    assert_succeeded(&server.goshen_in_a_terminal(&["restore", "latest"], &app, "counter\n"));
     assert_eq!(counts(), "2");
     assert_eq!(run("cat /data/note"), "kept");
 
-    let deleted = server.goshen(&["delete"], &app, "delete\ncounter\n");
+    let deleted = server.goshen_in_a_terminal(&["delete"], &app, "delete\ncounter\n");
     assert_succeeded(&deleted);
     assert!(everything(&deleted).contains("Its backups have stopped"));
     assert_eq!(
