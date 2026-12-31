@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::config::Name;
+use crate::config::{Name, Version};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Engine {
@@ -12,58 +12,54 @@ pub enum Engine {
     Storage,
 }
 
+struct Facts {
+    key: &'static str,
+    title: &'static str,
+    newest_version: &'static str,
+    variable: Option<&'static str>,
+}
+
 impl Engine {
-    pub const DATABASES: [Self; 4] = [Self::Postgres, Self::Mysql, Self::Sqlite, Self::Redis];
+    pub const ALL: [Self; 5] = [
+        Self::Postgres,
+        Self::Mysql,
+        Self::Sqlite,
+        Self::Redis,
+        Self::Storage,
+    ];
+
+    const fn facts(self) -> Facts {
+        let (key, title, newest_version, variable) = match self {
+            Self::Postgres => ("postgres", "Postgres", "19", Some("DATABASE_URL")),
+            Self::Mysql => ("mysql", "MySQL", "9.7", Some("DATABASE_URL")),
+            Self::Sqlite => ("sqlite", "SQLite", "3", Some("DATABASE_URL")),
+            Self::Redis => ("redis", "Redis", "8", Some("REDIS_URL")),
+            Self::Storage => ("storage", "storage", "1", None),
+        };
+        Facts {
+            key,
+            title,
+            newest_version,
+            variable,
+        }
+    }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::DATABASES
-            .into_iter()
-            .chain([Self::Storage])
-            .find(|engine| engine.key() == key)
+        Self::ALL.into_iter().find(|engine| engine.key() == key)
     }
 
     pub fn key(self) -> &'static str {
-        match self {
-            Self::Postgres => "postgres",
-            Self::Mysql => "mysql",
-            Self::Sqlite => "sqlite",
-            Self::Redis => "redis",
-            Self::Storage => "storage",
-        }
-    }
-
-    pub fn is_backed_up(self) -> bool {
-        self != Self::Redis
+        self.facts().key
     }
 
     pub fn newest_version(self) -> &'static str {
-        match self {
-            Self::Postgres => "19",
-            Self::Mysql => "9.7",
-            Self::Sqlite => "3",
-            Self::Redis => "8",
-            Self::Storage => "1",
-        }
-    }
-
-    pub fn variable(self) -> Option<&'static str> {
-        match self {
-            Self::Postgres | Self::Mysql | Self::Sqlite => Some("DATABASE_URL"),
-            Self::Redis => Some("REDIS_URL"),
-            Self::Storage => None,
-        }
+        self.facts().newest_version
     }
 }
 
 impl fmt::Display for Engine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Postgres => "Postgres",
-            Self::Mysql => "MySQL",
-            Self::Sqlite => "SQLite",
-            Self::Redis => "Redis",
-            Self::Storage => "storage",
-        })
+        formatter.write_str(self.facts().title)
     }
 }
 
@@ -71,9 +67,8 @@ impl FromStr for Engine {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        Self::DATABASES
-            .into_iter()
-            .find(|engine| engine.key() == text)
+        Self::from_key(text)
+            .filter(|engine| *engine != Self::Storage)
             .ok_or_else(|| {
                 format!("\"{text}\" won't work: choose from postgres, mysql, sqlite and redis")
             })
@@ -110,14 +105,15 @@ impl DatabaseId {
     }
 
     pub fn title(&self, series: &str) -> String {
-        match self.engine {
-            Engine::Storage => "storage".to_owned(),
-            _ => format!("{self} {series}"),
+        if self.engine == Engine::Storage {
+            self.to_string()
+        } else {
+            format!("{self} {series}")
         }
     }
 
     pub fn variable(&self) -> Option<String> {
-        let variable = self.engine.variable()?;
+        let variable = self.engine.facts().variable?;
         Some(self.name.as_ref().map_or_else(
             || variable.to_owned(),
             |name| {
@@ -140,7 +136,7 @@ impl fmt::Display for DatabaseId {
 #[derive(Debug)]
 pub struct Database {
     pub id: DatabaseId,
-    pub version: String,
+    pub version: Version,
 }
 
 impl Database {
@@ -149,7 +145,7 @@ impl Database {
             Engine::Mysql => 2,
             Engine::Postgres | Engine::Sqlite | Engine::Redis | Engine::Storage => 1,
         };
-        let parts: Vec<_> = self.version.split('.').take(numbers).collect();
+        let parts: Vec<_> = self.version.as_str().split('.').take(numbers).collect();
         parts.join(".")
     }
 }
@@ -193,7 +189,7 @@ mod tests {
         ] {
             let database = Database {
                 id: DatabaseId::unnamed(engine),
-                version: version.to_owned(),
+                version: version.parse().unwrap(),
             };
             assert_eq!(database.series(), series);
         }

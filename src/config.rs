@@ -55,12 +55,9 @@ pub struct Backups {
 
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "toml::Table")]
-pub struct Section {
-    unnamed: Option<Origin>,
-    named: BTreeMap<Name, Origin>,
-}
+pub struct Section(BTreeMap<Option<Name>, Origin>);
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "Settings")]
 enum Origin {
     Own(Version),
@@ -98,10 +95,11 @@ impl TryFrom<toml::Table> for Section {
         let (named, settings): (toml::Table, toml::Table) =
             section.into_iter().partition(|(_, value)| value.is_table());
         let unnamed = (named.is_empty() || !settings.is_empty())
-            .then(|| settings.try_into())
+            .then(|| settings.try_into().map(|origin| (None, origin)))
             .transpose()?;
-        let named = named.try_into()?;
-        Ok(Self { unnamed, named })
+        let named: BTreeMap<Name, Origin> = named.try_into()?;
+        let named = named.into_iter().map(|(name, origin)| (Some(name), origin));
+        Ok(Self(unnamed.into_iter().chain(named).collect()))
     }
 }
 
@@ -203,12 +201,16 @@ impl Config {
     }
 
     fn check(&self) -> Result<()> {
-        match &self.web {
-            Some(web) => web.check()?,
-            None if self.workers.is_empty() && !self.has_database_server() => {
-                bail!("{FILE} has nothing to run. Add a [web], [workers] or database section.")
-            }
-            None => {}
+        let databases = self.databases();
+        if let Some(web) = &self.web {
+            web.check()?;
+        }
+        if !self.runs_an_image()
+            && databases
+                .iter()
+                .all(|database| database.id.engine == Engine::Sqlite)
+        {
+            bail!("{FILE} has nothing to run. Add a [web], [workers] or database section.");
         }
         for (name, command) in &self.workers {
             if command.trim().is_empty() || command.contains('\n') {
@@ -223,10 +225,9 @@ impl Config {
         }
         self.check_databases()?;
         if self.backups.is_some()
-            && !self
-                .databases()
+            && databases
                 .iter()
-                .any(|database| database.id.engine.is_backed_up())
+                .all(|database| database.id.engine == Engine::Redis)
         {
             bail!(
                 "{FILE} has [backups], but nothing of {}'s to back up. Goshen backs up Postgres, MySQL, SQLite and storage that belong to the app.",
@@ -259,40 +260,36 @@ impl Config {
                 );
             }
         }
-        if self
-            .databases()
-            .iter()
-            .any(|database| database.id.engine == Engine::Mysql && !database.version.contains('.'))
-        {
+        if self.databases().iter().any(|database| {
+            database.id.engine == Engine::Mysql && !database.version.as_str().contains('.')
+        }) {
             bail!("MySQL needs a version with two numbers, such as \"9.7\".");
         }
         Ok(())
     }
 
-    fn origins(&self) -> impl Iterator<Item = (DatabaseId, &Origin)> {
-        [
+    fn uses(&self) -> Vec<(DatabaseId, Origin)> {
+        let servers = [
             (Engine::Postgres, &self.postgres),
             (Engine::Mysql, &self.mysql),
             (Engine::Redis, &self.redis),
         ]
         .into_iter()
-        .filter_map(|(engine, section)| Some((engine, section.as_ref()?)))
         .flat_map(|(engine, section)| {
-            let unnamed = section
-                .unnamed
-                .iter()
-                .map(move |origin| (DatabaseId::unnamed(engine), origin));
-            let named = section.named.iter().map(move |(name, origin)| {
-                let name = Some(name.clone());
-                (DatabaseId { engine, name }, origin)
-            });
-            unnamed.chain(named)
-        })
-    }
-
-    fn has_database_server(&self) -> bool {
-        self.origins()
-            .any(|(_, origin)| matches!(origin, Origin::Own(_)))
+            let origins = section.iter().flat_map(|Section(origins)| origins.clone());
+            origins.map(move |(name, origin)| (DatabaseId { engine, name }, origin))
+        });
+        let folders = [
+            self.sqlite.as_ref().map(|_| Engine::Sqlite),
+            self.storage().map(|_| Engine::Storage),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|engine| {
+            let version = Version(engine.newest_version().to_owned());
+            (DatabaseId::unnamed(engine), Origin::Own(version))
+        });
+        servers.chain(folders).collect()
     }
 
     pub fn runs_an_image(&self) -> bool {
@@ -300,46 +297,27 @@ impl Config {
     }
 
     pub fn databases(&self) -> Vec<Database> {
-        let folders = [
-            (Engine::Sqlite, self.sqlite.is_some()),
-            (Engine::Storage, self.storage().is_some()),
-        ];
-        let servers = self.origins().filter_map(|(id, origin)| match origin {
-            Origin::Own(version) => Some(Database {
-                id,
-                version: version.to_string(),
-            }),
-            Origin::Shared(_) => None,
-        });
-        servers
-            .chain(
-                folders
-                    .into_iter()
-                    .filter(|(_, wanted)| *wanted)
-                    .map(|(engine, _)| Database {
-                        id: DatabaseId::unnamed(engine),
-                        version: engine.newest_version().to_owned(),
-                    }),
-            )
+        self.uses()
+            .into_iter()
+            .filter_map(|(id, origin)| match origin {
+                Origin::Own(version) => Some(Database { id, version }),
+                Origin::Shared(_) => None,
+            })
             .collect()
     }
 
     pub fn links(&self) -> Vec<Link> {
-        self.origins()
+        self.uses()
+            .into_iter()
             .filter_map(|(id, origin)| match origin {
-                Origin::Shared(app) => Some(Link {
-                    id,
-                    app: app.clone(),
-                }),
+                Origin::Shared(app) => Some(Link { id, app }),
                 Origin::Own(_) => None,
             })
             .collect()
     }
 
     pub fn database_ids(&self) -> Vec<DatabaseId> {
-        let own = self.databases().into_iter().map(|database| database.id);
-        own.chain(self.links().into_iter().map(|link| link.id))
-            .collect()
+        self.uses().into_iter().map(|(id, _)| id).collect()
     }
 
     pub fn domain(&self) -> Option<&Domain> {
