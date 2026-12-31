@@ -177,14 +177,8 @@ fn read_variables(folder: &Path) -> Result<Option<Vec<(String, String)>>> {
 
 fn files_git_would_commit(folder: &Path) -> Result<Option<Vec<PathBuf>>> {
     let listing = Command::new("git")
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--deduplicate",
-        ])
+        .args(["ls-files", "-z", "--cached", "--others"])
+        .args(["--exclude-standard", "--deduplicate"])
         .current_dir(folder)
         .output()
         .context("Can't run git")?;

@@ -5,15 +5,16 @@ use anyhow::{Result, bail};
 use clap::Args;
 
 use crate::backup::{self, Schedule};
-use crate::config::{Config, Domain, Storage, Web};
-use crate::database::{Database, DatabaseId};
-use crate::deploy_key::{self, DeployKey};
+use crate::config::{Config, Domain, Name, Storage, Web};
+use crate::database::{Database, DatabaseId, Link};
+use crate::deploy_key::{self, DeployKey, OpenKey};
 use crate::known_servers;
+use crate::process::feed;
 use crate::prompt::confirm;
 use crate::proxy;
 use crate::remote::{Remote, addresses_of};
-use crate::removal;
-use crate::server::{self, LiveApp, State};
+use crate::removal::{self, Removal};
+use crate::server::{LiveApp, State};
 use crate::source::{SECRETS, Source};
 use crate::variables;
 
@@ -31,124 +32,146 @@ pub struct Options {
     keep_data: bool,
 }
 
+enum Access {
+    Owner(Remote),
+    DeployKey(OpenKey),
+}
+
+impl Access {
+    fn find(config: &Config, source: &Source) -> Result<Self> {
+        match DeployKey::from_environment(config)? {
+            Some(_) if source.has_variables() => bail!(
+                "{SECRETS} can't be sent with {}. Run goshen deploy from your computer to change the app's variables.",
+                deploy_key::VARIABLE
+            ),
+            Some(key) => Ok(Self::DeployKey(key.open()?)),
+            None => Ok(Self::Owner(Remote::new(&config.server))),
+        }
+    }
+
+    fn inspect(&self, app: &Name) -> Result<State> {
+        match self {
+            Self::Owner(remote) => remote.inspect(app),
+            Self::DeployKey(key) => key.inspect(),
+        }
+    }
+
+    fn release(&self, app: &Name, settings: &[&str], source: &Source) -> Result<()> {
+        let mut ssh = match self {
+            Self::Owner(remote) => remote.ssh(RELEASE, &[&[app.as_str()], settings].concat()),
+            Self::DeployKey(key) => key.ssh("release", settings),
+        };
+        feed(
+            &mut ssh,
+            |ssh| source.send(ssh),
+            "The deploy didn't go through.",
+        )
+    }
+
+    fn addresses(&self) -> Vec<IpAddr> {
+        match self {
+            Self::Owner(remote) => remote
+                .host_and_port()
+                .map_or(Vec::new(), |[host, _]| addresses_of(&host)),
+            Self::DeployKey(key) => addresses_of(&key.address.host),
+        }
+    }
+}
+
 pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let config = Config::read(folder)?;
     let source = Source::read(folder, &config)?;
     let databases = config.databases();
     check_variables(&source, &config.database_ids())?;
     let schedule = Schedule::read(folder, &config)?;
-    let remote = match DeployKey::from_environment(&config)? {
-        Some(_) if source.has_variables() => bail!(
-            "{SECRETS} can't be sent with {}. Run goshen deploy from your computer to change the app's variables.",
-            deploy_key::VARIABLE
-        ),
-        Some(key) => Remote::with_key(&key)?,
-        None => Remote::new(&config.server),
-    };
+    let access = Access::find(&config, &source)?;
 
-    let state = server::inspect(&remote, &config.name)?;
+    let state = access.inspect(&config.name)?;
     let Some(running_proxy) = &state.proxy else {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
     };
-    if !remote.uses_deploy_key() {
+    if matches!(access, Access::Owner(_)) {
         known_servers::remember(&config.server);
     }
     if let Some(app) = &state.app {
         confirm_move(&config, app)?;
     }
     check_versions(&config, &databases, &state)?;
-    if remote.uses_deploy_key() {
-        backup::check_unchanged(&config, &state)?;
-    } else if let Some(schedule) = &schedule {
-        schedule.check_key(&state)?;
+    match (&access, &schedule) {
+        (Access::DeployKey(_), _) => backup::check_unchanged(&config, &state)?,
+        (Access::Owner(_), Some(schedule)) => schedule.check_key(&state)?,
+        (Access::Owner(_), None) => {}
     }
     variables::confirm_removals(&config, &source, &state)?;
     let removals = removal::decide(&config, &state, options.keep_data)?;
 
-    let web = config.web.as_ref();
-    let port = web
-        .and_then(|web| web.port)
-        .map_or(String::new(), |port| port.to_string());
-    let wanted: Vec<_> = databases
-        .iter()
-        .map(|database| {
-            format!(
-                "{} {} {}",
-                database.id.key(),
-                database.version,
-                database.series()
-            )
-        })
-        .collect();
-    let removed: Vec<_> = removals
-        .iter()
-        .map(|removal| {
-            format!(
-                "{} {} {}",
-                removal.volume.id.key(),
-                removal.volume.series,
-                removal.fate.key()
-            )
-        })
-        .collect();
-    let redirects: Vec<_> = web
-        .iter()
-        .flat_map(|web| &web.redirects)
-        .map(Domain::as_str)
-        .collect();
-    let build: Vec<_> = web
-        .iter()
-        .flat_map(|web| &web.build)
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect();
-    let links: Vec<_> = config
-        .links()
-        .iter()
-        .map(|link| format!("{} {}", link.id.key(), link.app))
-        .collect();
-    let workers: Vec<_> = config
-        .workers
-        .iter()
-        .map(|(name, command)| format!("{name} {command}"))
-        .collect();
-    remote.release(
+    let settings = settings(&config, &source, &databases, &removals)?;
+    access.release(
         &config.name,
-        &[
-            config.domain().map(Domain::as_str).unwrap_or_default(),
-            &port,
-            web.and_then(|web| web.migrate.as_deref())
-                .unwrap_or_default(),
-            &wanted.join("\n"),
-            &removed.join("\n"),
-            &redirects.join(" "),
-            source.dockerfile()?,
-            &build.join("\n"),
-            config.storage().map(Storage::as_str).unwrap_or_default(),
-            &workers.join("\n"),
-            &links.join("\n"),
-        ],
-        |output| source.send(output),
+        &settings.each_ref().map(String::as_str),
+        &source,
     )?;
-    match web {
-        Some(web) => report_website(&config, web, &remote),
+    match &config.web {
+        Some(web) => report_website(&config, web, &access.addresses()),
         None if config.runs_an_image() => println!("\n{}'s workers are running.", config.name),
         None => report_standalone(&config, &databases),
     }
-    if !remote.uses_deploy_key() {
-        proxy::update(&remote, &config.name, running_proxy)?;
+    if let Access::Owner(remote) = &access {
+        proxy::update(remote, &config.name, running_proxy)?;
     }
-    let state = server::inspect(&remote, &config.name)?;
+    let state = access.inspect(&config.name)?;
     report_kept_data(&config, &databases, &state);
-    if !remote.uses_deploy_key() {
-        return backup::apply(&remote, &config, schedule.as_ref(), &state);
-    }
-    if state.backups.is_some_and(|backups| backups.is_failing) {
-        eprintln!(
-            "\n{}'s last nightly backup failed. Run goshen backup to try it again and see why.",
-            config.name
-        );
+    match access {
+        Access::Owner(remote) => backup::apply(&remote, &config, schedule.as_ref(), &state)?,
+        Access::DeployKey(_) if state.backups.is_some_and(|backups| backups.is_failing) => {
+            eprintln!(
+                "\n{}'s last nightly backup failed. Run goshen backup to try it again and see why.",
+                config.name
+            );
+        }
+        Access::DeployKey(_) => {}
     }
     Ok(())
+}
+
+fn settings(
+    config: &Config,
+    source: &Source,
+    databases: &[Database],
+    removals: &[Removal],
+) -> Result<[String; 11]> {
+    let web = config.web.as_ref();
+    let redirects = web.iter().flat_map(|web| &web.redirects);
+    let build = web.iter().flat_map(|web| &web.build);
+    Ok([
+        config.domain().map(Domain::to_string).unwrap_or_default(),
+        web.and_then(|web| web.port)
+            .map(|port| port.to_string())
+            .unwrap_or_default(),
+        web.and_then(|web| web.migrate.clone()).unwrap_or_default(),
+        lines(databases, |database| {
+            let Database { id, version } = database;
+            format!("{} {version} {}", id.key(), database.series())
+        }),
+        lines(removals, |Removal { volume, fate }| {
+            format!("{} {} {}", volume.id.key(), volume.series, fate.key())
+        }),
+        lines(redirects, Domain::to_string).replace('\n', " "),
+        source.dockerfile()?.to_owned(),
+        lines(build, |(name, value)| format!("{name}={value}")),
+        config.storage().map(Storage::to_string).unwrap_or_default(),
+        lines(&config.workers, |(name, command)| {
+            format!("{name} {command}")
+        }),
+        lines(config.links(), |Link { id, app }| {
+            format!("{} {app}", id.key())
+        }),
+    ])
+}
+
+fn lines<T>(items: impl IntoIterator<Item = T>, line: impl Fn(T) -> String) -> String {
+    let lines: Vec<_> = items.into_iter().map(line).collect();
+    lines.join("\n")
 }
 
 fn confirm_move(config: &Config, live: &LiveApp) -> Result<()> {
@@ -237,9 +260,8 @@ fn report_standalone(config: &Config, databases: &[Database]) {
     }
 }
 
-fn report_website(config: &Config, web: &Web, remote: &Remote) {
+fn report_website(config: &Config, web: &Web, server: &[IpAddr]) {
     println!("\n{} is running at https://{}", config.name, web.domain);
-    let server = remote.addresses();
     let (missing, existing): (Vec<_>, Vec<_>) = web
         .domains()
         .map(|domain| (domain, addresses_of(domain.as_str())))

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::Config;
 use crate::deploy;
 use crate::deploy_key::{DeployKey, KeyPair, VARIABLE};
+use crate::process::{feed, read};
 use crate::remote::Remote;
 use crate::server;
 use crate::source::split_at_context;
@@ -21,7 +22,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let repo = github_repo(folder)?;
     let remote = Remote::new(&config.server);
     let address = remote.address()?;
-    if server::inspect(&remote, &config.name)?.proxy.is_none() {
+    if remote.inspect(&config.name)?.proxy.is_none() {
         bail!("{} isn't set up yet. Run goshen init first.", config.server);
     }
 
@@ -36,8 +37,15 @@ pub fn run(folder: &Path) -> Result<()> {
             deploy::RELEASE,
         ],
     )?;
-    let key = DeployKey::new(&config, address, &host_keys, pair.private);
-    set_secret(folder, &repo, &place.secret, &key.to_text()?)?;
+    let key = DeployKey {
+        app: config.name.clone(),
+        server: config.server.clone(),
+        address,
+        host_keys: host_keys.lines().map(str::to_owned).collect(),
+        private_key: pair.private,
+    };
+    let secret = toml::to_string(&key).context("Can't write the deploy key")?;
+    set_secret(folder, &repo, &place.secret, &secret)?;
     println!(
         "{repo} now has a key that can only deploy {} to {}.",
         config.name, config.server
@@ -137,24 +145,16 @@ fn github_repo(folder: &Path) -> Result<String> {
 }
 
 fn set_secret(folder: &Path, repo: &str, name: &str, value: &str) -> Result<()> {
-    let mut child = Command::new("gh")
-        .args(["secret", "set", name, "--repo", repo])
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .context("Can't run gh")?;
-    let written = child
-        .stdin
-        .take()
-        .context("Can't write to gh")?
-        .write_all(value.as_bytes());
-    if !child.wait()?.success() || written.is_err() {
-        bail!(
+    feed(
+        Command::new("gh")
+            .args(["secret", "set", name, "--repo", repo])
+            .current_dir(folder)
+            .stdout(Stdio::null()),
+        |gh| Ok(gh.write_all(value.as_bytes())?),
+        &format!(
             "GitHub didn't take the key, so nothing deploys yet. You need admin access to {repo}. Then run goshen connect again."
-        );
-    }
-    Ok(())
+        ),
+    )
 }
 
 fn main_branch(folder: &Path) -> String {
@@ -168,13 +168,6 @@ fn main_branch(folder: &Path) -> String {
 }
 
 fn git(folder: &Path, arguments: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(folder)
-        .output()
-        .context("Can't run git")?;
-    if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    let answer = read(Command::new("git").args(arguments).current_dir(folder))?;
+    Ok(answer.trim().to_owned())
 }

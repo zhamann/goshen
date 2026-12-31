@@ -3,7 +3,6 @@ use anyhow::{Context, Result, anyhow};
 use crate::backup::Moment;
 use crate::config::Name;
 use crate::database::DatabaseId;
-use crate::remote::Remote;
 
 pub const INSPECT: &str = concat!(
     include_str!("server/common.sh"),
@@ -49,6 +48,51 @@ impl Volume {
 }
 
 impl State {
+    pub fn read(report: &str) -> Result<Self> {
+        let mut state = Self::default();
+        for (key, value) in report.lines().filter_map(|line| line.split_once('=')) {
+            match key {
+                "system" => value.clone_into(&mut state.system),
+                "proxy" => state.proxy = Some(value.to_owned()),
+                "listener" => state.web_listeners.push(value.to_owned()),
+                "domain" => {
+                    state.app = Some(LiveApp {
+                        domain: (!value.is_empty()).then(|| value.to_owned()),
+                    });
+                }
+                "uses" => state.used.push(database(value)?),
+                "database" => {
+                    let (name, series) = value.split_once(' ').context("Unexpected database")?;
+                    state.running.push((database(name)?, series.to_owned()));
+                }
+                "client" => {
+                    let (name, app) = value.split_once(' ').context("Unexpected client")?;
+                    let app = app.parse().map_err(|problem: String| anyhow!(problem))?;
+                    state.clients.push((database(name)?, app));
+                }
+                "volume" => state.volumes.push(volume(value)?),
+                "backups" => {
+                    let (bucket, recipient) = value.split_once(' ').unwrap_or((value, ""));
+                    state.backups = Some(LiveBackups {
+                        bucket: bucket.to_owned(),
+                        recipient: (!recipient.is_empty()).then(|| recipient.to_owned()),
+                        ..LiveBackups::default()
+                    });
+                }
+                "backup" => {
+                    let (moment, saved) = value.split_once(' ').context("Unexpected backup")?;
+                    let moment = moment.parse().map_err(|problem: String| anyhow!(problem))?;
+                    let saved = saved.split(' ').map(database).collect::<Result<_>>()?;
+                    backups(&mut state)?.last = Some((moment, saved));
+                }
+                "variable" => state.variables.push(value.to_owned()),
+                "backup-failed" => backups(&mut state)?.is_failing = true,
+                _ => {}
+            }
+        }
+        Ok(state)
+    }
+
     pub fn is_running(&self) -> bool {
         self.app.is_some() || !self.running.is_empty()
     }
@@ -70,52 +114,6 @@ impl State {
                 |(moment, _)| format!("Its last backup was on {moment}."),
             )
     }
-}
-
-pub fn inspect(remote: &Remote, app: &Name) -> Result<State> {
-    let report = remote.inspect(app)?;
-    let mut state = State::default();
-    for (key, value) in report.lines().filter_map(|line| line.split_once('=')) {
-        match key {
-            "system" => value.clone_into(&mut state.system),
-            "proxy" => state.proxy = Some(value.to_owned()),
-            "listener" => state.web_listeners.push(value.to_owned()),
-            "domain" => {
-                state.app = Some(LiveApp {
-                    domain: (!value.is_empty()).then(|| value.to_owned()),
-                });
-            }
-            "uses" => state.used.push(database(value)?),
-            "database" => {
-                let (name, series) = value.split_once(' ').context("Unexpected database")?;
-                state.running.push((database(name)?, series.to_owned()));
-            }
-            "client" => {
-                let (name, app) = value.split_once(' ').context("Unexpected client")?;
-                let app = app.parse().map_err(|problem: String| anyhow!(problem))?;
-                state.clients.push((database(name)?, app));
-            }
-            "volume" => state.volumes.push(volume(value)?),
-            "backups" => {
-                let (bucket, recipient) = value.split_once(' ').unwrap_or((value, ""));
-                state.backups = Some(LiveBackups {
-                    bucket: bucket.to_owned(),
-                    recipient: (!recipient.is_empty()).then(|| recipient.to_owned()),
-                    ..LiveBackups::default()
-                });
-            }
-            "backup" => {
-                let (moment, saved) = value.split_once(' ').context("Unexpected backup")?;
-                let moment = moment.parse().map_err(|problem: String| anyhow!(problem))?;
-                let saved = saved.split(' ').map(database).collect::<Result<_>>()?;
-                backups(&mut state)?.last = Some((moment, saved));
-            }
-            "variable" => state.variables.push(value.to_owned()),
-            "backup-failed" => backups(&mut state)?.is_failing = true,
-            _ => {}
-        }
-    }
-    Ok(state)
 }
 
 fn backups(state: &mut State) -> Result<&mut LiveBackups> {

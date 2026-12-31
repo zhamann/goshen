@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::{Backups, Config, FILE, Recipient};
 use crate::env_file;
 use crate::remote::Remote;
-use crate::server::{self, State};
+use crate::server::State;
 use crate::source::check_secrets_are_ignored;
 
 pub const SECRETS: &str = ".env.backups";
@@ -87,7 +87,7 @@ pub fn run(folder: &Path) -> Result<()> {
     };
     check_secrets_are_ignored(folder)?;
     let remote = Remote::new(&config.server);
-    let state = server::inspect(&remote, &config.name)?;
+    let state = remote.inspect(&config.name)?;
     if state.app.is_none() {
         bail!(
             "{} isn't on {} yet. Run goshen deploy first.",
