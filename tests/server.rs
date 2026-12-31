@@ -594,6 +594,11 @@ fn github_can_deploy_its_own_app_and_nothing_else() {
         assert_refused(&answer, reason);
         assert!(!everything(&answer).contains("root:"), "{trap}");
     }
+    server.shell("echo 'echo proxy=running' > /var/lib/goshen/apps/shop/github/inspect");
+    assert_refused(
+        &server.deploy_from_github(&App::new("shop", shop_domain)),
+        "Run goshen connect",
+    );
     assert_eq!(server.visit("shop.goshen.internal"), "two|kept");
 }
 

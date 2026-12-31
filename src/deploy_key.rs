@@ -75,7 +75,9 @@ impl OpenKey {
                 self.address.host
             )
         })?;
-        State::read(&report)
+        State::read(&report).context(
+            "The scripts this key runs on the server are from another version of Goshen. Nothing was changed. Run goshen connect with this version to update them",
+        )
     }
 
     pub fn ssh(&self, request: &str, arguments: &[&str]) -> Command {
