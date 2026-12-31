@@ -178,36 +178,17 @@ impl Report {
             server: answer.to_string(),
             groups: BTreeMap::new(),
         };
-        let update = proxy::is_behind(&answer.proxy).then_some(", goshen deploy will update it");
-        for Container {
-            name,
-            status,
-            app,
-            domain,
-            data,
-        } in answer.containers
-        {
-            let usage = answer.usage.remove(&name).map(|usage| Usage {
+        for container in answer.containers {
+            let usage = answer.usage.remove(&container.name).map(|usage| Usage {
                 processor: usage.processor / answer.processor.cores,
                 ..usage
             });
-            let (owner, part, note) = match (app, data) {
-                (Some(app), Some(data)) => (Owner::App(app), data.part(), None),
-                (Some(app), None) => {
-                    let (release, part) = released(&name, &app)?;
-                    let is_live = answer.live.contains(release);
-                    (Owner::App(app), part, (!is_live).then_some(", not live"))
-                }
-                (None, _) if name == "goshen-proxy" => {
-                    (Owner::Goshen, Part::Container("proxy".to_owned()), update)
-                }
-                (None, _) => (Owner::Someone, Part::Container(name), None),
-            };
+            let (owner, part, note) = container.place(&answer.live, &answer.proxy)?;
             let group = report.groups.entry(owner).or_default();
-            group.domain = domain.or(group.domain.take());
+            group.domain = container.domain.or(group.domain.take());
             let resources = group.parts.entry(part).or_default();
             resources.usage = usage;
-            resources.status = status + note.unwrap_or_default();
+            resources.status = container.status + note;
         }
         for Volume {
             app,
@@ -238,6 +219,38 @@ impl Report {
     fn part(&mut self, app: Name, part: Part) -> &mut Resources {
         let group = self.groups.entry(Owner::App(app)).or_default();
         group.parts.entry(part).or_default()
+    }
+}
+
+impl Container {
+    fn place(
+        &self,
+        live: &HashSet<String>,
+        running_proxy: &str,
+    ) -> Result<(Owner, Part, &'static str)> {
+        let name = &self.name;
+        Ok(match (&self.app, &self.data) {
+            (Some(app), Some(data)) => (Owner::App(app.clone()), data.part(), ""),
+            (Some(app), None) => {
+                let (release, part) = released(name, app)?;
+                let note = if live.contains(release) {
+                    ""
+                } else {
+                    ", not live"
+                };
+                (Owner::App(app.clone()), part, note)
+            }
+            (None, _) if name == "goshen-proxy" => {
+                let is_behind = proxy::is_behind(running_proxy);
+                let note = if is_behind {
+                    ", goshen deploy will update it"
+                } else {
+                    ""
+                };
+                (Owner::Goshen, Part::Container("proxy".to_owned()), note)
+            }
+            (None, _) => (Owner::Someone, Part::Container(name.clone()), ""),
+        })
     }
 }
 

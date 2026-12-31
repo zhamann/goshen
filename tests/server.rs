@@ -17,9 +17,11 @@ struct Container(String);
 
 impl Drop for Container {
     fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "--force", "--volumes", &self.0])
-            .output();
+        drop(
+            Command::new("docker")
+                .args(["rm", "--force", "--volumes", &self.0])
+                .output(),
+        );
     }
 }
 
@@ -155,7 +157,7 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(archive);
+        drop(child.stdin.take().unwrap().write_all(archive));
         child.wait_with_output().unwrap()
     }
 

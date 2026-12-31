@@ -1,3 +1,5 @@
+#![warn(clippy::too_many_lines)]
+
 mod backup;
 mod config;
 mod connect;
