@@ -13,31 +13,29 @@ CMD mkdir -p /www && printf '%s|%s' \"$(cat /version)\" \"$SECRET\" > /www/index
 const OLD_PROXY: &str = "caddy:2.11.8-alpine";
 const SECRET: &str = "pa$$ \"quoted\" `x`\nsecond line";
 
+struct Container(String);
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "--force", "--volumes", &self.0])
+            .output();
+    }
+}
+
 struct Server {
-    container: String,
+    container: Container,
     files: TempDir,
 }
 
 impl Server {
     fn start() -> Self {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/server");
-        let container = output(
-            "docker",
-            &[
-                "run",
-                "--detach",
-                "--privileged",
-                "--network",
-                "goshen-test",
-                "--publish",
-                "127.0.0.1::22",
-                "--publish",
-                "127.0.0.1::443",
-                "goshen-test-server",
-            ],
+        let container = docker(
+            "run --detach --privileged --network goshen-test --publish 127.0.0.1::22 --publish 127.0.0.1::443 goshen-test-server",
         );
         let server = Self {
-            container,
+            container: Container(container),
             files: TempDir::new().unwrap(),
         };
         server.accept_key(&fixture);
@@ -74,23 +72,12 @@ impl Server {
     }
 
     fn port(&self, inside: u16) -> String {
-        let address = output("docker", &["port", &self.container, &inside.to_string()]);
+        let address = docker(&format!("port {} {inside}", self.container.0));
         address.rsplit_once(':').unwrap().1.to_owned()
     }
 
     fn shell(&self, script: &str) -> String {
-        output(
-            "docker",
-            &[
-                "exec",
-                &self.container,
-                "timeout",
-                "20",
-                "bash",
-                "-ec",
-                script,
-            ],
-        )
+        run_in(&self.container, "bash", script)
     }
 
     fn goshen(&self, arguments: &[&str], app: &App, answers: &str) -> Output {
@@ -216,14 +203,6 @@ impl Server {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "--force", "--volumes", &self.container])
-            .output();
-    }
-}
-
 struct App {
     repo: TempDir,
     folder: PathBuf,
@@ -282,6 +261,15 @@ impl App {
     fn write(&self, name: &str, text: &str) {
         fs::write(self.folder.join(name), text).unwrap();
     }
+}
+
+fn docker(command: &str) -> String {
+    output("docker", &command.split(' ').collect::<Vec<_>>())
+}
+
+fn run_in(Container(container): &Container, shell: &str, script: &str) -> String {
+    let command = ["exec", container, "timeout", "20", shell, "-ec", script];
+    output("docker", &command)
 }
 
 fn output(program: &str, arguments: &[&str]) -> String {
@@ -1178,33 +1166,18 @@ fn apps_share_a_database_and_nothing_else() {
 const BACKUP_KEY: &str = "ACCESS_KEY_ID=backups\nSECRET_ACCESS_KEY='s3 $ecret'\n";
 
 struct Bucket {
-    container: String,
+    container: Container,
     url: String,
 }
 
 impl Bucket {
     fn start() -> Self {
-        let container = output(
-            "docker",
-            &[
-                "run",
-                "--detach",
-                "--network",
-                "goshen-test",
-                "goshen-test-bucket",
-            ],
-        );
-        let address = output(
-            "docker",
-            &[
-                "inspect",
-                "--format",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-                &container,
-            ],
-        );
+        let container = docker("run --detach --network goshen-test goshen-test-bucket");
+        let address = docker(&format!(
+            "inspect --format {{{{range.NetworkSettings.Networks}}}}{{{{.IPAddress}}}}{{{{end}}}} {container}"
+        ));
         let bucket = Self {
-            container,
+            container: Container(container),
             url: format!("http://{address}:9000/copies"),
         };
         bucket.shell("until nc -z 127.0.0.1 9000; do sleep 0.1; done");
@@ -1212,18 +1185,7 @@ impl Bucket {
     }
 
     fn shell(&self, script: &str) -> String {
-        output(
-            "docker",
-            &[
-                "exec",
-                &self.container,
-                "timeout",
-                "20",
-                "sh",
-                "-ec",
-                script,
-            ],
-        )
+        run_in(&self.container, "sh", script)
     }
 
     fn copies(&self) -> Vec<String> {
@@ -1241,14 +1203,6 @@ impl Bucket {
 
     fn settings(&self) -> String {
         format!("[backups]\nbucket = \"{}\"\n", self.url)
-    }
-}
-
-impl Drop for Bucket {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "--force", "--volumes", &self.container])
-            .output();
     }
 }
 
