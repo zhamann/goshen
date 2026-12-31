@@ -36,6 +36,11 @@ fn assert_refused(output: &Output, reason: &str) {
     assert!(errors.contains(reason), "{errors}");
 }
 
+fn assert_deploy_refused(files: &[(&str, &str)], reason: &str) {
+    let folder = repo(files);
+    assert_refused(&goshen(folder.path(), &["deploy"], ""), reason);
+}
+
 fn repo(files: &[(&str, &str)]) -> TempDir {
     let folder = TempDir::new().unwrap();
     let init = Command::new("git")
@@ -207,30 +212,27 @@ fn deploy_without_a_file_points_to_init() {
 #[test]
 fn deploy_refuses_a_setting_it_does_not_know() {
     let settings = format!("{SETTINGS}prot = 3000\n");
-    let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
-    assert_refused(
-        &goshen(folder.path(), &["deploy"], ""),
+    assert_deploy_refused(
+        &[("goshen.toml", &settings), ("Dockerfile", "")],
         "unknown field `prot`",
     );
 }
 
 #[test]
 fn deploy_refuses_secrets_git_does_not_ignore() {
-    let folder = repo(&[
-        ("goshen.toml", SETTINGS),
-        ("Dockerfile", ""),
-        (".env.production", "KEY=value"),
-    ]);
-    assert_refused(
-        &goshen(folder.path(), &["deploy"], ""),
+    assert_deploy_refused(
+        &[
+            ("goshen.toml", SETTINGS),
+            ("Dockerfile", ""),
+            (".env.production", "KEY=value"),
+        ],
         "Add it to .gitignore",
     );
 }
 
 #[test]
 fn deploy_needs_a_dockerfile() {
-    let folder = repo(&[("goshen.toml", SETTINGS)]);
-    assert_refused(&goshen(folder.path(), &["deploy"], ""), "no Dockerfile");
+    assert_deploy_refused(&[("goshen.toml", SETTINGS)], "no Dockerfile");
 }
 
 #[test]
@@ -271,20 +273,21 @@ fn deploy_runs_workers_without_a_website_but_needs_one_or_the_other() {
         ("[workers]\nbot = \"a\\nb\"\n", "needs a command"),
         ("[workers]\n\"../bot\" = \"./bot\"\n", "a name is up to 40"),
     ] {
-        let folder = repo(&[
-            ("goshen.toml", &format!("{server}{parts}")),
-            ("Dockerfile", ""),
-        ]);
-        assert_refused(&goshen(folder.path(), &["deploy"], ""), reason);
+        assert_deploy_refused(
+            &[
+                ("goshen.toml", &format!("{server}{parts}")),
+                ("Dockerfile", ""),
+            ],
+            reason,
+        );
     }
 }
 
 #[test]
 fn deploy_refuses_storage_where_sqlite_already_is() {
     let settings = format!("{SETTINGS}storage = \"/data\"\n\n[sqlite]\n");
-    let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
-    assert_refused(
-        &goshen(folder.path(), &["deploy"], ""),
+    assert_deploy_refused(
+        &[("goshen.toml", &settings), ("Dockerfile", "")],
         "[sqlite] already keeps /data",
     );
 }
@@ -296,8 +299,7 @@ fn deploy_refuses_build_values_docker_would_misread() {
         ("KEY = \"a\\nb\"", "one line"),
     ] {
         let settings = format!("{SETTINGS}\n[web.build]\n{value}\n");
-        let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
-        assert_refused(&goshen(folder.path(), &["deploy"], ""), reason);
+        assert_deploy_refused(&[("goshen.toml", &settings), ("Dockerfile", "")], reason);
     }
 }
 
@@ -316,35 +318,30 @@ fn deploy_only_builds_from_a_folder_around_the_app() {
 
 #[test]
 fn deploy_refuses_a_variable_that_goshen_sets() {
-    let folder = repo(&[
-        ("goshen.toml", &format!("{SETTINGS}\n[sqlite]\n")),
-        ("Dockerfile", ""),
-        (".gitignore", ".env*"),
-        (".env.production", "DATABASE_URL=file:mine.db"),
-    ]);
-    assert_refused(
-        &goshen(folder.path(), &["deploy"], ""),
-        ".env.production sets DATABASE_URL",
-    );
-    let settings = format!("{SETTINGS}\n[postgres.reports]\nfrom = \"analytics\"\n");
-    fs::write(folder.path().join("goshen.toml"), settings).unwrap();
-    fs::write(
-        folder.path().join(".env.production"),
-        "REPORTS_DATABASE_URL=x",
-    )
-    .unwrap();
-    assert_refused(
-        &goshen(folder.path(), &["deploy"], ""),
-        ".env.production sets REPORTS_DATABASE_URL",
-    );
+    for (database, variable) in [
+        ("[sqlite]\n", "DATABASE_URL"),
+        (
+            "[postgres.reports]\nfrom = \"analytics\"\n",
+            "REPORTS_DATABASE_URL",
+        ),
+    ] {
+        assert_deploy_refused(
+            &[
+                ("goshen.toml", &format!("{SETTINGS}\n{database}")),
+                ("Dockerfile", ""),
+                (".gitignore", ".env*"),
+                (".env.production", &format!("{variable}=x")),
+            ],
+            &format!(".env.production sets {variable}"),
+        );
+    }
 }
 
 #[test]
 fn deploy_refuses_a_domain_that_redirects_to_itself() {
     let settings = format!("{SETTINGS}redirects = [\"www.myapp.com\", \"myapp.com\"]\n");
-    let folder = repo(&[("goshen.toml", &settings), ("Dockerfile", "")]);
-    assert_refused(
-        &goshen(folder.path(), &["deploy"], ""),
+    assert_deploy_refused(
+        &[("goshen.toml", &settings), ("Dockerfile", "")],
         "myapp.com is listed twice",
     );
 }
