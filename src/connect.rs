@@ -22,9 +22,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let repo = github_repo(folder)?;
     let remote = Remote::new(&config.server);
     let address = remote.address()?;
-    if remote.inspect(&config.name)?.proxy.is_none() {
-        bail!("{} isn't set up yet. Run goshen init first.", config.server);
-    }
+    remote.inspect(&config.name)?.proxy(&config.server)?;
 
     let pair = KeyPair::generate()?;
     let host_keys = remote.read(

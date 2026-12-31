@@ -87,9 +87,7 @@ pub fn run(folder: &Path, options: &Options) -> Result<()> {
     let access = Access::find(&config, &source)?;
 
     let state = access.inspect(&config.name)?;
-    let Some(running_proxy) = &state.proxy else {
-        bail!("{} isn't set up yet. Run goshen init first.", config.server);
-    };
+    let running_proxy = state.proxy(&config.server)?;
     if matches!(access, Access::Owner(_)) {
         known_servers::remember(&config.server);
     }
@@ -215,8 +213,8 @@ fn check_variables(source: &Source, databases: &[DatabaseId]) -> Result<()> {
 fn check_versions(config: &Config, databases: &[Database], state: &State) -> Result<()> {
     for database in databases {
         let id = &database.id;
-        if let Some((_, current)) = state.running.iter().find(|(running, _)| running == id)
-            && *current != database.series()
+        if let Some(current) = state.running_series(id)
+            && current != database.series()
         {
             bail!(
                 "{} is running {id} {current}, and Goshen can't move its data to {} yet. Nothing was changed.\nTo move it yourself, see https://github.com/zhamann/goshen/blob/main/docs/databases.md#change-the-version",

@@ -7,10 +7,10 @@ use clap::Args;
 
 use crate::backup::Moment;
 use crate::config::{Config, Host, Name, Server};
+use crate::database::DatabaseId;
 use crate::known_servers;
 use crate::proxy;
 use crate::remote::Remote;
-use crate::server::database;
 
 const STATUS: &str = include_str!("server/status.sh");
 
@@ -374,6 +374,11 @@ impl fmt::Display for Report {
 
 fn shown(value: Option<impl fmt::Display>) -> String {
     value.map_or_else(String::new, |value| value.to_string())
+}
+
+fn database(name: &str) -> Result<DatabaseId> {
+    DatabaseId::from_key(name)
+        .with_context(|| format!("The server has an unknown database, {name}"))
 }
 
 #[cfg(test)]

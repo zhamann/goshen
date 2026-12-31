@@ -5,6 +5,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 
 use crate::config::{Backups, Config, FILE, Recipient};
 use crate::env_file;
@@ -105,16 +106,14 @@ pub fn run(folder: &Path) -> Result<()> {
 }
 
 pub fn check_unchanged(config: &Config, state: &State) -> Result<()> {
-    let wanted = config.backups.as_ref().map(|backups| {
-        (
-            backups.bucket.as_str(),
-            backups.recipient.as_ref().map(Recipient::as_str),
-        )
-    });
+    let wanted = config
+        .backups
+        .as_ref()
+        .map(|backups| (&backups.bucket, &backups.recipient));
     let current = state
         .backups
         .as_ref()
-        .map(|backups| (backups.bucket.as_str(), backups.recipient.as_deref()));
+        .map(|backups| (&backups.bucket, &backups.recipient));
     if wanted != current {
         bail!(
             "A deploy key can't change {}'s backups. Run goshen deploy from your computer to do that. Nothing was changed.",
@@ -192,7 +191,8 @@ fn read_key(folder: &Path) -> Result<Option<String>> {
     Ok(Some(format!("{}\n{}", value_of(id)?, value_of(secret)?)))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(try_from = "String")]
 pub struct Moment(String);
 
 impl Moment {
@@ -205,6 +205,14 @@ impl FromStr for Moment {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
+        Self::try_from(text.to_owned())
+    }
+}
+
+impl TryFrom<String> for Moment {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
         const SHAPE: &str = "0000-00-00T00-00-00Z";
         let fits = text.len() == SHAPE.len()
             && text.chars().zip(SHAPE.chars()).all(|(character, shape)| {
@@ -215,7 +223,7 @@ impl FromStr for Moment {
                 }
             });
         if fits {
-            Ok(Self(text.to_owned()))
+            Ok(Self(text))
         } else {
             Err(format!(
                 "\"{text}\" isn't a backup's name, such as 2026-01-31T03-15-00Z"

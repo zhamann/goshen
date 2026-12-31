@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::Deserialize;
+
 use crate::config::{Name, Version};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,7 +77,8 @@ impl FromStr for Engine {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(try_from = "String")]
 pub struct DatabaseId {
     pub engine: Engine,
     pub name: Option<Name>,
@@ -121,6 +124,14 @@ impl DatabaseId {
                 format!("{prefix}_{variable}")
             },
         ))
+    }
+}
+
+impl TryFrom<String> for DatabaseId {
+    type Error = String;
+
+    fn try_from(key: String) -> Result<Self, String> {
+        Self::from_key(&key).ok_or_else(|| format!("{key} is an unknown database"))
     }
 }
 

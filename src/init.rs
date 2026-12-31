@@ -12,7 +12,7 @@ use crate::known_servers;
 use crate::prompt::{ask, confirm};
 use crate::proxy;
 use crate::remote::Remote;
-use crate::server::State;
+use crate::server::Setup;
 
 const SETUP: &str = concat!(
     include_str!("server/common.sh"),
@@ -21,8 +21,6 @@ const SETUP: &str = concat!(
 );
 
 const SCHEMA: &str = "https://raw.githubusercontent.com/zhamann/goshen/main/goshen.schema.json";
-
-const SUPPORTED_SYSTEMS: [&str; 2] = ["ubuntu 24.04", "ubuntu 26.04"];
 
 #[derive(Clone)]
 struct Website(Option<Domain>);
@@ -72,10 +70,12 @@ pub fn run(folder: &Path, answers: Answers) -> Result<()> {
     let remote = Remote::new(&config.server);
     println!("Connecting to {}", config.server);
     let state = remote.inspect(&config.name)?;
-    if state.proxy.is_some() {
-        println!("{} is already set up.", config.server);
-    } else {
-        set_up(&config, &remote, &state, agreed)?;
+    match &state.setup {
+        Setup::Ready { .. } => println!("{} is already set up.", config.server),
+        Setup::Blank { system, listeners } => {
+            check_fits(&config.server, system, listeners)?;
+            set_up(&config, &remote, agreed)?;
+        }
     }
     known_servers::remember(&config.server);
     println!("Run goshen deploy to put {} online.", config.name);
@@ -172,20 +172,21 @@ fn suggested_name(folder: &Path) -> Option<String> {
     Name::try_from(name).ok().map(|name| name.to_string())
 }
 
-fn set_up(config: &Config, remote: &Remote, state: &State, agreed: bool) -> Result<()> {
-    let server = &config.server;
-    if !SUPPORTED_SYSTEMS.contains(&state.system.as_str()) {
-        bail!(
-            "{server} runs {}. Goshen works with Ubuntu 24.04 and 26.04.",
-            state.system
-        );
+fn check_fits(server: &Server, system: &str, listeners: &[String]) -> Result<()> {
+    if !["ubuntu 24.04", "ubuntu 26.04"].contains(&system) {
+        bail!("{server} runs {system}. Goshen works with Ubuntu 24.04 and 26.04.");
     }
-    if !state.web_listeners.is_empty() {
+    if !listeners.is_empty() {
         bail!(
             "{server} already uses port 80 or 443 for {}. Goshen needs both, so use a fresh server.",
-            state.web_listeners.join(" and ")
+            listeners.join(" and ")
         );
     }
+    Ok(())
+}
+
+fn set_up(config: &Config, remote: &Remote, agreed: bool) -> Result<()> {
+    let server = &config.server;
     let question = format!(
         "Set up {server}? This installs Docker if it's missing and starts a web proxy on ports 80 and 443."
     );
