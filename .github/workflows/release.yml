@@ -78,7 +78,11 @@ jobs:
           if npm view "goshen@${TAG#v}" version > /dev/null 2>&1; then
             echo "goshen ${TAG#v} is already on npm."
           else
-            npm publish "./dist/goshen-${TAG#v}.tgz" --provenance
+            npm publish "./dist/goshen-${TAG#v}.tgz" --provenance || {
+              echo "Why npm refused trusted publishing, if it did:"
+              grep -h " oidc " ~/.npm/_logs/*-debug-0.log || true
+              exit 1
+            }
           fi
       - name: Make the GitHub release
         env:
